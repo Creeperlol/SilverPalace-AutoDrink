@@ -1,0 +1,300 @@
+﻿"""自動調製主流程。
+
+狀態判斷：
+- step1：讀取訂單 → 點選咖啡豆、杯型 → 空白鍵
+- step2：點選配料（複選）→ 空白鍵
+- 計量條：訂單含雪頂時，於 Step2 送出後出現 → 連打或精準按空白鍵
+- score：分數頁 → 點空白處繼續
+- reward：獎勵頁（三鍵）→ 依領獎模式處理
+- result：無獎勵頁（兩鍵）→ 依設定重新挑戰或停止
+"""
+import os
+import threading
+import time
+from dataclasses import dataclass
+
+import numpy as np
+
+from . import config as C
+from . import gauge as G
+from .vision import detect_screen, read_order
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不領取"}
+FROTH_MODES = {"spam": "連打", "precise": "精準"}
+RESULT_SCREENS = ("score", "reward", "result")
+
+
+@dataclass
+class Settings:
+    retries: int = 0            # 自動「重新挑戰」次數，0 表示結算後停止
+    reward_mode: str = "auto"   # auto / manual / skip
+    froth_mode: str = "spam"    # spam / precise
+    spam_interval: float = 0.05  # 連打間隔秒數
+    latency_ms: int = 60        # 精準模式按鍵延遲補償
+    center_margin: int = 4      # 精準模式正中區內縮像素（1280 基準）
+    click_delay: float = 0.035  # 點擊間隔秒數
+    debug: bool = False         # 動作時存下截圖至 logs/
+
+
+class Bot:
+    def __init__(self, screen, settings, log=print):
+        self.scr = screen
+        self.cfg = settings
+        self.log = log
+        self.stop_event = threading.Event()
+        self.order = None
+        self.step2_sent = 0.0
+        self.step2_tries = 0
+        self.expect_gauge_until = 0.0
+        self.retries_done = 0
+        self.drinks = 0
+        self.claim_tries = 0
+        self.manual_notified = False
+        self.streak = (None, 0)
+        self.last_known = time.time()
+        self.last_unknown_snap = 0.0
+
+    # ---------- 工具 ----------
+    def _sleep(self, s):
+        self.stop_event.wait(s)
+
+    def _snap(self, tag):
+        """除錯截圖：背景執行緒擷取並存檔，不拖慢主流程。"""
+        if not self.cfg.debug:
+            return
+
+        def work():
+            try:
+                img = self.scr.full_frame_new()
+                d = os.path.join(ROOT, "logs")
+                os.makedirs(d, exist_ok=True)
+                img.save(os.path.join(
+                    d, f"{time.strftime('%H%M%S')}_{int(time.time() * 1000) % 1000:03d}_{tag}.jpg"), quality=80)
+            except Exception as e:  # 除錯功能失敗不影響主流程
+                self.log(f"截圖失敗：{e}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _wait_leave(self, screen_name, timeout):
+        t0 = time.time()
+        while time.time() - t0 < timeout and not self.stop_event.is_set():
+            if detect_screen(self.scr.frame()) != screen_name:
+                return True
+            self._sleep(0.02)
+        return False
+
+    def _stable_order(self, n=2, gap=0.03):
+        last = None
+        for i in range(n):
+            o = read_order(self.scr.frame())
+            if o is None or (last is not None and o != last):
+                return None
+            last = o
+            if i < n - 1:
+                self._sleep(gap)
+        return last
+
+    @staticmethod
+    def _fmt(order):
+        return " + ".join(C.LABELS[k] for k in order)
+
+    def _finish(self, msg):
+        self.log(msg)
+        self.stop_event.set()
+
+    # ---------- 調製 ----------
+    def do_step1(self):
+        order = self._stable_order()
+        if order is None:
+            return
+        self.order = order
+        self.step2_sent = 0.0
+        self.step2_tries = 0
+        self.log(f"訂單：{self._fmt(order)}")
+        for k in order:
+            if k in C.STEP1_ITEMS:
+                self.scr.click(C.PANEL_STEP1[k])
+                self._sleep(self.cfg.click_delay)
+        self._sleep(0.04)
+        self._snap("step1")
+        self.scr.space()
+        self._wait_leave("step1", 1.5)
+
+    def do_step2(self):
+        if self.order is None:
+            self.order = self._stable_order()
+            if self.order is None:
+                return
+        now = time.time()
+        if self.step2_sent == 0.0:
+            for k in self.order:
+                if k in C.STEP2_ITEMS:
+                    self.scr.click(C.PANEL_STEP2[k])
+                    self._sleep(self.cfg.click_delay)
+            self._sleep(0.04)
+            self._snap("step2")
+            self.scr.space()
+            self.step2_sent, self.step2_tries = now, 1
+            if "snow" in self.order:
+                self.expect_gauge_until = now + 6.0
+            else:
+                self._done_drink()
+            self._wait_leave("step2", 1.5)
+        elif now - self.step2_sent > 1.2:
+            if self.step2_tries >= 3:  # 空白鍵似乎無效，重新點選
+                self.log("Step2 未送出，重新點選")
+                self.step2_sent = 0.0
+                return
+            self.scr.space()
+            self.step2_sent, self.step2_tries = now, self.step2_tries + 1
+
+    def _done_drink(self):
+        self.drinks += 1
+        self.log(f"完成第 {self.drinks} 杯")
+        self.order = None
+
+    # ---------- 牛奶打發 ----------
+    def do_gauge(self):
+        if self.cfg.froth_mode == "precise":
+            self._gauge_precise()
+        else:
+            self._gauge_spam()
+        self.expect_gauge_until = 0.0
+        self._done_drink()
+
+    def _gauge_spam(self):
+        self.log("牛奶打發（連打）")
+        t_start = last_seen = time.time()
+        presses = 0
+        while not self.stop_event.is_set() and time.time() - t_start < 12:
+            a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
+            t = time.time()
+            if G.bar_visible(a) and G.find_zone(a):
+                last_seen = t
+                self.scr.space(hold=0.02)
+                presses += 1
+                self._sleep(self.cfg.spam_interval)
+            elif t - last_seen > 0.4:
+                break
+            else:
+                self._sleep(0.02)
+        self.log(f"  連打 {presses} 次")
+
+    def _gauge_precise(self):
+        self.log("牛奶打發（精準）")
+        lat = self.cfg.latency_ms / 1000
+        hist = []
+        last_press = 0.0
+        t_start = last_seen = time.time()
+        presses = 0
+        while not self.stop_event.is_set() and time.time() - t_start < 12:
+            a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
+            t = time.time()
+            z = G.find_zone(a) if G.bar_visible(a) else None
+            if z is None:
+                if t - last_seen > 0.6:
+                    break
+                continue
+            last_seen = t
+            y, sc = G.find_arrow(a)
+            if y is None or sc < 0.55:
+                continue
+            hist = [(ht, hy) for ht, hy in hist if t - ht < 0.25] + [(t, y)]
+            if len(hist) < 2 or t - last_press < 0.35:
+                continue
+            (t0, y0), (t1, y1) = hist[0], hist[-1]
+            v = (y1 - y0) / (t1 - t0) if t1 > t0 else 0.0
+            if abs(v) < 30:  # 箭頭靜止（已完成或過場）
+                continue
+            yp = y1 + v * lat
+            if z[2] + self.cfg.center_margin <= yp <= z[3] - self.cfg.center_margin:
+                self.scr.space()
+                presses += 1
+                last_press = t
+                hist = []
+                self.log(f"  按下 #{presses}（箭頭 {y1:.0f}→預測 {yp:.0f}，正中區 {z[2]:.0f}~{z[3]:.0f}）")
+
+    # ---------- 結算 ----------
+    def _can_retry(self):
+        return self.retries_done < self.cfg.retries
+
+    def _retry(self, pt):
+        self.retries_done += 1
+        self.log(f"重新挑戰（{self.retries_done}/{self.cfg.retries}）")
+        self.claim_tries = 0
+        self.manual_notified = False
+        self.scr.click(pt)
+        self._sleep(2.0)
+
+    def do_score(self):
+        self.log(f"營業完成，本場共 {self.drinks} 杯")
+        self.drinks = 0
+        self.scr.click(C.CONTINUE_CLICK)
+        self._sleep(1.0)
+
+    def do_reward(self):
+        mode = self.cfg.reward_mode
+        if mode == "auto" and self.claim_tries < 2:
+            self.claim_tries += 1
+            self.log("領取獎勵")
+            self._snap("reward")
+            self.scr.click(C.CLAIM_BTN)
+            self._sleep(2.0)
+            return
+        if mode == "auto":
+            self.log("領取似乎失敗（體力不足？），改為不領取")
+        if mode == "manual":
+            if not self.manual_notified:
+                self.manual_notified = True
+                self.log("等待手動領取獎勵…" + ("" if self._can_retry() else "（已達重新挑戰次數，領取後即結束）"))
+            self._sleep(0.3)
+            return
+        if self._can_retry():
+            self._retry(C.REWARD_RETRY_BTN)
+        else:
+            self._finish("已達重新挑戰次數，停止。")
+
+    def do_result(self):
+        if self._can_retry():
+            self._retry(C.RETRY_BTN)
+        else:
+            self._finish("已達重新挑戰次數，停止。")
+
+    # ---------- 主迴圈 ----------
+    def run(self):
+        self.log(f"開始（領獎：{REWARD_MODES[self.cfg.reward_mode]}，打發：{FROTH_MODES[self.cfg.froth_mode]}，"
+                 f"重新挑戰 {self.cfg.retries} 次）")
+        while not self.stop_event.is_set():
+            img = self.scr.frame()
+            s = detect_screen(img)
+            now = time.time()
+            self.streak = (s, self.streak[1] + 1) if s == self.streak[0] else (s, 1)
+            if s is not None:
+                self.last_known = now
+            if s == "step1":
+                self.do_step1()
+            elif s == "step2":
+                self.do_step2()
+            elif s in RESULT_SCREENS:
+                if self.streak[1] < 3:  # 結算畫面需連續出現才動作，避免過場誤判
+                    self._sleep(0.03)
+                elif s == "score":
+                    self.do_score()
+                elif s == "reward":
+                    self.do_reward()
+                else:
+                    self.do_result()
+            elif now < self.expect_gauge_until:
+                a = np.asarray(img)
+                if G.bar_visible(a) and G.find_zone(a):
+                    self.do_gauge()
+                else:
+                    self._sleep(0.01)
+            else:
+                if self.cfg.debug and now - self.last_known > 4 and now - self.last_unknown_snap > 10:
+                    self.last_unknown_snap = now
+                    self._snap("unknown")
+                self._sleep(0.02)
+        self.log("已停止")

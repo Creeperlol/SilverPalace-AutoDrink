@@ -1,0 +1,6 @@
+# 錄影與執行紀錄含整個桌面畫面，不可上傳
+recordings/
+logs/
+settings.json
+__pycache__/
+*.pyc
