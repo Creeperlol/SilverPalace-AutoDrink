@@ -62,6 +62,7 @@ POLL_BOXES = [
     CONTINUE_TEXT_BOX,
     CLAIM_BTN_BOX,
     GAUGE_CAPTURE_BOX,
+    (1140, 22, 1260, 60),  # 右上角分數
 ]
 
 # 牛奶打發計量條

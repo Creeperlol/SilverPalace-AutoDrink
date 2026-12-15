@@ -17,18 +17,22 @@ import numpy as np
 
 from . import config as C
 from . import gauge as G
+from .score import ScoreTracker, read_score
 from .vision import detect_screen, read_order
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不領取"}
 FROTH_MODES = {"spam": "連打", "precise": "精準"}
+SCORE_MODES = {"target": "到目標分數停止", "max": "挑戰最高分"}
 RESULT_SCREENS = ("score", "reward", "result")
 
 
 @dataclass
 class Settings:
     retries: int = 0            # 自動「重新挑戰」次數，0 表示結算後停止
+    score_mode: str = "target"  # target：到目標分數停止出餐；max：持續出餐挑戰最高分
+    target_score: int = 15000   # 目標分數
     reward_mode: str = "auto"   # auto / manual / skip
     froth_mode: str = "spam"    # spam / precise
     spam_interval: float = 0.05  # 連打間隔秒數
@@ -58,6 +62,8 @@ class Bot:
         self.last_unknown_snap = 0.0
         self.last_done = 0.0
         self.prefetch_fails = 0
+        self.score = ScoreTracker()
+        self.target_reached = False
 
     # ---------- 工具 ----------
     def _sleep(self, s):
@@ -183,8 +189,14 @@ class Bot:
     def _done_drink(self):
         self.last_done = time.time()
         self.drinks += 1
-        self.log(f"完成第 {self.drinks} 杯")
+        self.log(f"完成第 {self.drinks} 杯（分數 {self.score.value}）")
         self.order = None
+
+    def _check_target(self):
+        if (self.cfg.score_mode == "target" and not self.target_reached
+                and self.score.value >= self.cfg.target_score):
+            self.target_reached = True
+            self.log(f"已達目標分數 {self.score.value} ≥ {self.cfg.target_score}，停止出餐，等待計時結束")
 
     # ---------- 牛奶打發 ----------
     def do_gauge(self):
@@ -260,8 +272,10 @@ class Bot:
         self._sleep(2.0)
 
     def do_score(self):
-        self.log(f"營業完成，本場共 {self.drinks} 杯")
+        self.log(f"營業完成，本場共 {self.drinks} 杯，分數約 {self.score.value}")
         self.drinks = 0
+        self.score.reset()
+        self.target_reached = False
         self.scr.click(C.CONTINUE_CLICK)
         self._sleep(1.0)
 
@@ -295,8 +309,9 @@ class Bot:
 
     # ---------- 主迴圈 ----------
     def run(self):
-        self.log(f"開始（領獎：{REWARD_MODES[self.cfg.reward_mode]}，打發：{FROTH_MODES[self.cfg.froth_mode]}，"
-                 f"重新挑戰 {self.cfg.retries} 次）")
+        goal = (f"目標 {self.cfg.target_score} 分" if self.cfg.score_mode == "target" else "挑戰最高分")
+        self.log(f"開始（{goal}，領獎：{REWARD_MODES[self.cfg.reward_mode]}，"
+                 f"打發：{FROTH_MODES[self.cfg.froth_mode]}，重新挑戰 {self.cfg.retries} 次）")
         while not self.stop_event.is_set():
             img = self.scr.frame()
             s = detect_screen(img)
@@ -304,7 +319,12 @@ class Bot:
             self.streak = (s, self.streak[1] + 1) if s == self.streak[0] else (s, 1)
             if s is not None:
                 self.last_known = now
-            if s == "step1":
+            if s not in RESULT_SCREENS:
+                self.score.update(read_score(img))
+                self._check_target()
+            if s in ("step1", "step2") and self.target_reached:
+                self._sleep(0.2)  # 已達目標：不再出餐，等計時結束進入結算
+            elif s == "step1":
                 self.do_step1()
             elif s == "step2":
                 self.do_step2()

@@ -13,7 +13,7 @@ from tkinter import ttk
 from pynput import keyboard
 
 from autodrink import config as C
-from autodrink.bot import FROTH_MODES, REWARD_MODES, Bot, Settings
+from autodrink.bot import FROTH_MODES, REWARD_MODES, SCORE_MODES, Bot, Settings
 from autodrink.screen import Screen, is_admin
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -41,6 +41,8 @@ class App:
 
         self.res = tk.StringVar(value=s.get("resolution", C.DEFAULT_RESOLUTION))
         self.retries = tk.IntVar(value=s.get("retries", 0))
+        self.score_mode = tk.StringVar(value=SCORE_MODES.get(s.get("score_mode", "target"), "到目標分數停止"))
+        self.target = tk.IntVar(value=s.get("target_score", 15000))
         self.reward = tk.StringVar(value=REWARD_MODES.get(s.get("reward_mode", "auto"), "自動領取"))
         self.froth = tk.StringVar(value=FROTH_MODES.get(s.get("froth_mode", "spam"), "連打"))
         self.latency = tk.IntVar(value=s.get("latency_ms", 60))
@@ -64,6 +66,10 @@ class App:
             ("解析度", ttk.Combobox(f, textvariable=self.res, values=list(C.RESOLUTIONS), state="readonly",
                                   width=12)),
             ("重新挑戰次數", ttk.Spinbox(f, from_=0, to=99, textvariable=self.retries, width=6)),
+            ("分數模式", ttk.Combobox(f, textvariable=self.score_mode, values=list(SCORE_MODES.values()),
+                                   state="readonly", width=14)),
+            ("目標分數", ttk.Spinbox(f, from_=1000, to=100000, increment=1000, textvariable=self.target,
+                                  width=8)),
             ("營業獎勵", ttk.Combobox(f, textvariable=self.reward, values=list(REWARD_MODES.values()),
                                    state="readonly", width=12)),
             ("牛奶打發", ttk.Combobox(f, textvariable=self.froth, values=list(FROTH_MODES.values()),
@@ -144,6 +150,8 @@ class App:
     def save(self):
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
             json.dump({"resolution": self.res.get(), "retries": self.retries.get(),
+                       "score_mode": self._key(SCORE_MODES, self.score_mode.get()),
+                       "target_score": self.target.get(),
                        "reward_mode": self._key(REWARD_MODES, self.reward.get()),
                        "froth_mode": self._key(FROTH_MODES, self.froth.get()),
                        "latency_ms": self.latency.get(), "debug": self.debug.get(),
@@ -158,6 +166,8 @@ class App:
         self.save()
         w, h = C.RESOLUTIONS[self.res.get()]
         cfg = Settings(retries=self.retries.get(),
+                       score_mode=self._key(SCORE_MODES, self.score_mode.get()),
+                       target_score=self.target.get(),
                        reward_mode=self._key(REWARD_MODES, self.reward.get()),
                        froth_mode=self._key(FROTH_MODES, self.froth.get()),
                        latency_ms=self.latency.get(), debug=self.debug.get())
