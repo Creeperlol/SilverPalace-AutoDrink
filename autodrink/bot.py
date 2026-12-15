@@ -35,6 +35,7 @@ class Settings:
     latency_ms: int = 60        # 精準模式按鍵延遲補償
     center_margin: int = 4      # 精準模式正中區內縮像素（1280 基準）
     click_delay: float = 0.035  # 點擊間隔秒數
+    prefetch: bool = True       # 完成一杯後預讀第二張訂單卡
     debug: bool = False         # 動作時存下截圖至 logs/
 
 
@@ -55,6 +56,8 @@ class Bot:
         self.streak = (None, 0)
         self.last_known = time.time()
         self.last_unknown_snap = 0.0
+        self.last_done = 0.0
+        self.prefetch_fails = 0
 
     # ---------- 工具 ----------
     def _sleep(self, s):
@@ -85,10 +88,18 @@ class Bot:
             self._sleep(0.02)
         return False
 
-    def _stable_order(self, n=2, gap=0.03):
+    def _wait_for(self, screen_name, timeout):
+        t0 = time.time()
+        while time.time() - t0 < timeout and not self.stop_event.is_set():
+            if detect_screen(self.scr.frame()) == screen_name:
+                return True
+            self._sleep(0.02)
+        return False
+
+    def _stable_order(self, n=2, gap=0.03, nxt=False):
         last = None
         for i in range(n):
-            o = read_order(self.scr.frame())
+            o = read_order(self.scr.frame(), nxt=nxt)
             if o is None or (last is not None and o != last):
                 return None
             last = o
@@ -107,12 +118,19 @@ class Bot:
     # ---------- 調製 ----------
     def do_step1(self):
         order = self._stable_order()
+        prefetched = False
+        # 剛完成一杯時，第一張卡仍在播「This is delicious!」動畫（約 1.2 秒），
+        # 下一筆訂單已顯示在第二張卡，可先行讀取以省下等待時間。
+        if (order is None and self.cfg.prefetch and self.prefetch_fails < 2
+                and time.time() - self.last_done < 3.0):
+            order = self._stable_order(nxt=True)
+            prefetched = order is not None
         if order is None:
             return
         self.order = order
         self.step2_sent = 0.0
         self.step2_tries = 0
-        self.log(f"訂單：{self._fmt(order)}")
+        self.log(f"訂單：{self._fmt(order)}" + ("（預讀）" if prefetched else ""))
         for k in order:
             if k in C.STEP1_ITEMS:
                 self.scr.click(C.PANEL_STEP1[k])
@@ -120,7 +138,19 @@ class Bot:
         self._sleep(0.04)
         self._snap("step1")
         self.scr.space()
-        self._wait_leave("step1", 1.5)
+        if not prefetched:
+            self._wait_leave("step1", 1.5)
+            return
+        if self._wait_for("step2", 1.5):
+            self.prefetch_fails = 0
+            return
+        self.prefetch_fails += 1
+        self.order = None
+        if self.prefetch_fails >= 2:
+            self.log("動畫期間點選無效，停用預讀")
+        else:
+            self.log("預讀送出未進入 Step2，改等第一張訂單")
+            self.last_done = 0.0
 
     def do_step2(self):
         if self.order is None:
@@ -151,6 +181,7 @@ class Bot:
             self.step2_sent, self.step2_tries = now, self.step2_tries + 1
 
     def _done_drink(self):
+        self.last_done = time.time()
         self.drinks += 1
         self.log(f"完成第 {self.drinks} 杯")
         self.order = None

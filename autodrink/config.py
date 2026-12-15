@@ -56,7 +56,7 @@ GAUGE_CAPTURE_BOX = (790, 160, 910, 550)
 
 # 輪詢時擷取的區域（訂單卡、面板標題、重新挑戰按鈕、計量條）
 POLL_BOXES = [
-    (20, 120, 400, 250),
+    (20, 120, 400, 350),
     PANEL_TITLE_BOX,
     RETRY_BTN_BOX,
     CONTINUE_TEXT_BOX,

@@ -94,15 +94,16 @@ def detect_screen(img):
 
 _BEANS = [(k, t) for k, t in TEMPLATES if k.startswith("bean")]
 SEARCH_DY = range(-16, 11, 2)   # 訂單卡位置會隨訂單數量上下偏移
+SEARCH_DY_NEXT = range(84, 124, 2)  # 第二張（下一筆）訂單卡
 SEARCH_DX = range(-6, 7, 2)
 
 
-def _locate_card(img):
+def _locate_card(img, dy_range=SEARCH_DY):
     """以第一格（咖啡豆）搜尋訂單卡偏移，回傳 (dx, dy) 或 None。"""
     r = C.ORDER_SLOT_R
     x, y = C.ORDER_SLOTS_X[0], C.ORDER_SLOT_Y
     best = (1e9, None)
-    for dy in SEARCH_DY:
+    for dy in dy_range:
         for dx in SEARCH_DX:
             v = _feat(img.crop((x + dx - r, y + dy - r, x + dx + r, y + dy + r)))
             if v.std() < 18:
@@ -123,9 +124,9 @@ def _locate_card(img):
     return best[1]
 
 
-def read_order(img):
-    """讀取左上第一張訂單，回傳品項 key 清單；無法辨識則回傳 None。"""
-    off = _locate_card(img)
+def read_order(img, nxt=False):
+    """讀取左上訂單（nxt=True 時讀第二張），回傳品項 key 清單；無法辨識則回傳 None。"""
+    off = _locate_card(img, SEARCH_DY_NEXT if nxt else SEARCH_DY)
     if off is None:
         return None
     dx, dy = off
