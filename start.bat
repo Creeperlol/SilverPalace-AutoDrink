@@ -1,26 +1,32 @@
 @echo off
-:: 以系統管理員身分啟動控制面板
+rem Launch the control panel as administrator (the game only accepts clicks from elevated processes).
 net session >nul 2>&1
-if %errorlevel% neq 0 (
-    powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
-    exit /b
-)
-cd /d "%~dp0"
+if errorlevel 1 goto elevate
+goto run
 
-:: 依序尋找 pythonw：環境變數 PYTHONW、PATH 中的 pythonw、py 啟動器
-if defined PYTHONW (
-    start "" "%PYTHONW%" autodrink_gui.py
-    exit /b
-)
+:elevate
+powershell -NoProfile -Command "Start-Process -FilePath '%~f0' -Verb RunAs"
+exit /b
+
+:run
+cd /d "%~dp0"
+if defined PYTHONW goto use_env
 where pythonw >nul 2>&1
-if %errorlevel% equ 0 (
-    start "" pythonw autodrink_gui.py
-    exit /b
-)
+if not errorlevel 1 goto use_pythonw
 where pyw >nul 2>&1
-if %errorlevel% equ 0 (
-    start "" pyw -3 autodrink_gui.py
-    exit /b
-)
+if not errorlevel 1 goto use_pyw
 echo Python not found. Install Python 3.10+ or set the PYTHONW environment variable.
 pause
+exit /b
+
+:use_env
+start "" "%PYTHONW%" "%~dp0autodrink_gui.py"
+exit /b
+
+:use_pythonw
+start "" pythonw "%~dp0autodrink_gui.py"
+exit /b
+
+:use_pyw
+start "" pyw -3 "%~dp0autodrink_gui.py"
+exit /b
