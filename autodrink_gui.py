@@ -33,8 +33,11 @@ class App:
         self.root = root
         root.title("咖啡工坊 自動調製")
         root.attributes("-topmost", True)
-        root.resizable(False, False)
+        root.resizable(True, True)
+        root.minsize(220, 90)
         s = load_settings()
+        if s.get("geometry"):
+            root.geometry(s["geometry"])
 
         self.res = tk.StringVar(value=s.get("resolution", C.DEFAULT_RESOLUTION))
         self.retries = tk.IntVar(value=s.get("retries", 0))
@@ -43,8 +46,20 @@ class App:
         self.latency = tk.IntVar(value=s.get("latency_ms", 60))
         self.debug = tk.BooleanVar(value=s.get("debug", False))
 
-        f = ttk.Frame(root, padding=10)
-        f.grid()
+        outer = ttk.Frame(root, padding=6)
+        outer.grid(row=0, column=0, sticky="nsew")
+        root.columnconfigure(0, weight=1)
+        root.rowconfigure(0, weight=1)
+        outer.columnconfigure(0, weight=1)
+        outer.columnconfigure(1, weight=0)
+
+        self.btn = ttk.Button(outer, text="開始 (F8)", command=self.toggle)
+        self.btn.grid(row=0, column=0, sticky="ew")
+        self.collapsed = tk.BooleanVar(value=s.get("collapsed", False))
+        self.fold_btn = ttk.Button(outer, width=3, command=self.toggle_fold)
+        self.fold_btn.grid(row=0, column=1, sticky="e", padx=(4, 0))
+
+        f = self.settings_frame = ttk.Frame(outer, padding=(0, 6, 0, 0))
         rows = [
             ("解析度", ttk.Combobox(f, textvariable=self.res, values=list(C.RESOLUTIONS), state="readonly",
                                   width=12)),
@@ -62,15 +77,21 @@ class App:
         n = len(rows)
         ttk.Checkbutton(f, text="除錯截圖（存至 logs/）", variable=self.debug).grid(
             row=n, column=0, columnspan=2, sticky="w")
+        if not is_admin():
+            ttk.Label(f, text="⚠ 未以系統管理員身分執行，點擊可能無效", foreground="#b00").grid(
+                row=n + 1, column=0, columnspan=2, sticky="w")
 
-        self.btn = ttk.Button(f, text="開始 (F8)", command=self.toggle)
-        self.btn.grid(row=n + 1, column=0, columnspan=2, sticky="ew", pady=(8, 4))
-        self.status = ttk.Label(f, text="" if is_admin() else "⚠ 未以系統管理員身分執行，點擊可能無效",
-                                foreground="#b00")
-        self.status.grid(row=n + 2, column=0, columnspan=2, sticky="w")
-
-        self.text = tk.Text(f, width=52, height=16, state="disabled", font=("Consolas", 9))
-        self.text.grid(row=n + 3, column=0, columnspan=2, pady=(4, 0))
+        log_frame = ttk.Frame(outer)
+        log_frame.grid(row=2, column=0, columnspan=2, sticky="nsew", pady=(6, 0))
+        outer.rowconfigure(2, weight=1)
+        log_frame.columnconfigure(0, weight=1)
+        log_frame.rowconfigure(0, weight=1)
+        self.text = tk.Text(log_frame, width=40, height=8, state="disabled", font=("Consolas", 9), wrap="none")
+        self.text.grid(row=0, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(log_frame, orient="vertical", command=self.text.yview)
+        sb.grid(row=0, column=1, sticky="ns")
+        self.text.configure(yscrollcommand=sb.set)
+        self._apply_fold()
 
         self.q = queue.Queue()
         self.bot = None
@@ -103,6 +124,19 @@ class App:
             self.btn.configure(text="開始 (F8)")
         self.root.after(100, self._drain)
 
+    def _apply_fold(self):
+        if self.collapsed.get():
+            self.settings_frame.grid_remove()
+            self.fold_btn.configure(text="▼")
+        else:
+            self.settings_frame.grid(row=1, column=0, columnspan=2, sticky="ew")
+            self.fold_btn.configure(text="▲")
+
+    def toggle_fold(self):
+        """收合／展開設定區，只留開始鈕與紀錄。"""
+        self.collapsed.set(not self.collapsed.get())
+        self._apply_fold()
+
     @staticmethod
     def _key(table, label):
         return next((k for k, v in table.items() if v == label), next(iter(table)))
@@ -112,7 +146,8 @@ class App:
             json.dump({"resolution": self.res.get(), "retries": self.retries.get(),
                        "reward_mode": self._key(REWARD_MODES, self.reward.get()),
                        "froth_mode": self._key(FROTH_MODES, self.froth.get()),
-                       "latency_ms": self.latency.get(), "debug": self.debug.get()}, f,
+                       "latency_ms": self.latency.get(), "debug": self.debug.get(),
+                       "collapsed": self.collapsed.get(), "geometry": self.root.geometry()}, f,
                       ensure_ascii=False, indent=2)
 
     def toggle(self):
@@ -134,6 +169,10 @@ class App:
     def close(self):
         if self.bot:
             self.bot.stop_event.set()
+        try:
+            self.save()  # 記住視窗大小、位置與收合狀態
+        except Exception:
+            pass
         self.hotkey.stop()
         self.root.destroy()
 

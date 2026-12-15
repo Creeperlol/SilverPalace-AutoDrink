@@ -98,30 +98,55 @@ SEARCH_DY_NEXT = range(84, 124, 2)  # 第二張（下一筆）訂單卡
 SEARCH_DX = range(-6, 7, 2)
 
 
-def _locate_card(img, dy_range=SEARCH_DY):
-    """以第一格（咖啡豆）搜尋訂單卡偏移，回傳 (dx, dy) 或 None。"""
+BEAN_RELAXED_MAX = 24.0  # 已定位後，咖啡豆格可容許較大差距（例如被 Discord 覆蓋層部分遮住）
+BEAN_RELAXED_MARGIN = 3.0
+
+
+def _slot_dist(img, slot, dx, dy, temps):
     r = C.ORDER_SLOT_R
-    x, y = C.ORDER_SLOTS_X[0], C.ORDER_SLOT_Y
+    x, y = C.ORDER_SLOTS_X[slot] + dx, C.ORDER_SLOT_Y + dy
+    v = _feat(img.crop((x - r, y - r, x + r, y + r)))
+    if v.std() < 18:
+        return 1e9
+    return min(float(np.abs(t - v).mean()) for _, t in temps)
+
+
+def _locate_card(img, dy_range=SEARCH_DY):
+    """搜尋訂單卡偏移，回傳 (dx, dy) 或 None。
+    以第一格（咖啡豆）或第二格（任一品項）定位，取較吻合者，
+    避免單一格被遮擋時整張卡無法辨識。"""
     best = (1e9, None)
-    for dy in dy_range:
-        for dx in SEARCH_DX:
-            v = _feat(img.crop((x + dx - r, y + dy - r, x + dx + r, y + dy + r)))
-            if v.std() < 18:
-                continue
-            d = min(float(np.abs(t - v).mean()) for _, t in _BEANS)
-            if d < best[0]:
-                best = (d, (dx, dy))
+    for slot, temps in ((0, _BEANS), (1, TEMPLATES)):
+        for dy in dy_range:
+            for dx in SEARCH_DX:
+                d = _slot_dist(img, slot, dx, dy, temps)
+                if d < best[0]:
+                    best = (d, (dx, dy), slot, temps)
     if best[1] is None or best[0] > MATCH_MAX:
         return None
-    # 以 1px 精修
-    bdx, bdy = best[1]
-    for dy in range(bdy - 1, bdy + 2):
+    _, (bdx, bdy), slot, temps = best
+    for dy in range(bdy - 1, bdy + 2):  # 以 1px 精修
         for dx in range(bdx - 1, bdx + 2):
-            v = _feat(img.crop((x + dx - r, y + dy - r, x + dx + r, y + dy + r)))
-            d = min(float(np.abs(t - v).mean()) for _, t in _BEANS)
+            d = _slot_dist(img, slot, dx, dy, temps)
             if d < best[0]:
-                best = (d, (dx, dy))
+                best = (d, (dx, dy), slot, temps)
     return best[1]
+
+
+def _classify_bean(crop):
+    """已知此格必為咖啡豆時，僅在三種豆之間比較。"""
+    v = _feat(crop)
+    if v.std() < 18:
+        return None
+    best = {}
+    for k, t in _BEANS:
+        d = float(np.abs(t - v).mean())
+        best[k] = min(d, best.get(k, 1e9))
+    ranked = sorted(best.items(), key=lambda kv: kv[1])
+    (k1, d1), (_, d2) = ranked[0], ranked[1]
+    if d1 > BEAN_RELAXED_MAX or d2 - d1 < BEAN_RELAXED_MARGIN:
+        return None
+    return k1
 
 
 def read_order(img, nxt=False):
@@ -132,9 +157,15 @@ def read_order(img, nxt=False):
     dx, dy = off
     items = []
     r = C.ORDER_SLOT_R
-    for x in C.ORDER_SLOTS_X:
+    for i, x in enumerate(C.ORDER_SLOTS_X):
         cx, cy = x + dx, C.ORDER_SLOT_Y + dy
-        k, _ = classify_slot(img.crop((cx - r, cy - r, cx + r, cy + r)))
+        crop = img.crop((cx - r, cy - r, cx + r, cy + r))
+        if i == 0:
+            k, _ = classify_slot(crop)
+            if k is None or not k.startswith("bean"):
+                k = _classify_bean(crop)
+        else:
+            k, _ = classify_slot(crop)
         if k is None:
             break
         items.append(k)
