@@ -14,9 +14,21 @@ CENTER_RATIO = 0.49                # 正中區佔金色區比例
 
 # 遊戲規格常數（docs/minigame_logic.md §6）
 OMEGA = math.pi                    # 振盪角速度 π rad/s（0.5 Hz，週期 2.0s）
+HALF_PERIOD = math.pi / OMEGA      # 半週期 1.0s（每 1.0s 過中心一次）
 DAMPING = 0.8                      # 阻尼係數 CursorDampingRatio
+GAME_BEGIN_TIMER = 0.25            # OnShow 後進入 Playing 的延遲（秒）
 CLICK_CD = 0.15                    # 最小點擊間隔 ClickCD（秒）
+GOOD_ZONE_RATIO = 0.20             # Good 區（金色區）寬度佔條高比例
+PERFECT_ZONE_RATIO = 0.10          # Perfect 區寬度佔條高比例（中心 ±5%）
+FAST_DOUBLE_MAX_AMP_RATIO = (PERFECT_ZONE_RATIO / 2) / abs(math.sin(OMEGA * CLICK_CD))
 MAX_FIT_AMP = 450.0                # 擬合振幅合理上限（避免奇異解發散）
+
+
+def perfect_window(amp, bar_h):
+    """估算單次過零點的 Perfect 有效時間窗口總寬度（秒），小角度近似。"""
+    if amp <= 1e-6 or bar_h <= 0.0:
+        return math.inf
+    return (PERFECT_ZONE_RATIO * bar_h) / (OMEGA * amp)
 
 _ARROW = None
 _ARROW_NORM = 0.0
@@ -174,21 +186,27 @@ class DampedSinePredictor:
         v_now = OMEGA * c2 - DAMPING * c1
         return self._zone_mid + u_pred, v_now, mode
 
-    def next_crossing_dt(self, t_now, max_dt):
-        """回傳指標下一次穿過目標區中心的秒數 dt ∈ [0, max_dt]，否則回傳 None。"""
+    def amplitude(self, t_now, dt=0.0):
+        """回傳預測於 t_now + dt 時的阻尼包絡振幅（像素），無法擬合時回傳 None。"""
+        mode, c1, c2 = self._fit(t_now)
+        if mode != "sine":
+            return None
+        return math.hypot(c1, c2) * math.exp(-DAMPING * dt)
+
+    def next_crossing_dt(self, t_now, max_dt, min_dt=0.0):
+        """回傳指標下一次穿過目標區中心的秒數 dt ∈ [min_dt, max_dt]，否則回傳 None。"""
         mode, c1, c2 = self._fit(t_now)
         if mode == "sine":
             if math.hypot(c1, c2) < 1.0:
-                return 0.0
-            half_period = math.pi / OMEGA
+                return min_dt if min_dt <= max_dt else None
             tau = math.atan2(-c1, c2) / OMEGA
-            while tau < 0.0:
-                tau += half_period
-            while tau >= half_period:
-                tau -= half_period
+            while tau < min_dt:
+                tau += HALF_PERIOD
+            while tau >= min_dt + HALF_PERIOD:
+                tau -= HALF_PERIOD
             return tau if tau <= max_dt else None
         if mode == "linear" and abs(c2) > 1e-3:
             tau = -c1 / c2
-            if 0.0 <= tau <= max_dt:
+            if min_dt <= tau <= max_dt:
                 return tau
         return None

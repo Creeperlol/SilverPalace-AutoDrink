@@ -8,6 +8,7 @@
 - reward：獎勵頁（三鍵）→ 依領獎模式處理
 - result：無獎勵頁（兩鍵）→ 依設定重新挑戰或停止
 """
+import math
 import threading
 import time
 from dataclasses import dataclass
@@ -35,9 +36,10 @@ SCORE_MODES = {
 REWARD_CAP_SCORE = 25000    # 無盡模式 50 箱獎勵上限分數
 RESULT_SCREENS = ("score", "reward", "result")
 GAUGE_CLICK_CD = G.CLICK_CD + 0.005  # 規格冷卻 0.15s，預留 5ms 誤差邊界
-GAUGE_HOLD = 0.02                    # 空白鍵按住秒數（Step4 於 Released 觸發）
+GAUGE_HOLD = 0.02                    # 空白鍵按住秒數（Step4 於 Released 觸發，非精準模式用）
 YELLOW_MARGIN = 6                    # 黃區預測內縮像素（1280 基準，吸收延遲誤差）
-CROSS_LOOKAHEAD = 0.025              # 精準模式過中心排程視窗（秒）
+PRE_PRESS_LEAD = 0.06                # 精準模式預先 KeyDown 的提前量（秒）
+HALF_PERIOD_SNAP = 0.15              # 半週期第 2 下允許追蹤微調的誤差範圍（秒）
 
 
 @dataclass
@@ -86,6 +88,26 @@ class Bot:
     # ---------- 工具 ----------
     def _sleep(self, s):
         self.stop_event.wait(s)
+
+    def _wait_until(self, target_t):
+        """高精度等待至 target_t（單調時鐘），避開 Windows 預設 15.6ms 排程抖動。"""
+        while not self.stop_event.is_set():
+            now = time.monotonic()
+            rem = target_t - now
+            if rem <= 0.0:
+                return True
+            if rem > 0.012:
+                if self.stop_event.wait(rem - 0.008):
+                    return False
+                if time.monotonic() <= now:  # 模擬環境凍結時鐘保護
+                    return True
+                continue
+            guard_end = time.perf_counter() + min(rem + 0.02, 0.04)
+            while not self.stop_event.is_set() and time.monotonic() < target_t:
+                if time.perf_counter() >= guard_end:
+                    return True
+            return not self.stop_event.is_set()
+        return False
 
     def _snap(self, tag):
         """除錯截圖：背景執行緒擷取並存檔，不拖慢主流程。"""
@@ -359,7 +381,7 @@ class Bot:
         """
         self.log(f"牛奶打發（{label}）")
         lat = self.cfg.latency_ms / 1000
-        pred = G.DampedSinePredictor()
+        pred = G.DampedSinePredictor(static_span=0.25)
         last_press = -cd
         t_start = last_seen = time.monotonic()
         presses = 0
@@ -432,21 +454,235 @@ class Bot:
         self.log(f"  黃區連點 {presses} 次")
 
     def _gauge_precise(self):
-        def decide(t, _y, yp, z, pred, lat, mode):
-            inner_lo = z[2] + self.cfg.center_margin
-            inner_hi = z[3] - self.cfg.center_margin
-            if inner_lo <= yp <= inner_hi:
-                return 0.0
-            if mode == "sine":
-                dt_cross = pred.next_crossing_dt(t, lat + CROSS_LOOKAHEAD)
-                if dt_cross is not None and dt_cross >= lat:
-                    return dt_cross - lat
-            return None
+        """雙 Perfect 精準模式（預先 KeyDown，於目標時刻精準送出 KeyUp）。
 
-        def on_press(presses, y, yp, z):
-            self.log(f"  按下 #{presses}（箭頭 {y:.0f}→預測 {yp:.0f}，正中區 {z[2]:.0f}~{z[3]:.0f}）")
+        - 若進場可於最近一次過零前搶跑至少一個冷卻時間，且預測振幅滿足
+          A(t1-) * |sin(π * cd)| ≤ 有效半寬，採用「單次過零極速雙點法」。
+        - 否則自動切換為「半週期過零雙點法」（+1.0s），不受隨機振幅跳升影響；
+          等待期間持續追蹤修正，並保留物理備援時刻與目標區跳轉取消機制。
+        """
+        self.log("牛奶打發（精準）")
+        cd = GAUGE_CLICK_CD
+        lat = self.cfg.latency_ms / 1000
+        sin_cd = abs(math.sin(G.OMEGA * cd))
+        use_split_key = (
+            callable(getattr(self.scr, "space_down", None))
+            and callable(getattr(self.scr, "space_up", None))
+        )
+        pred = G.DampedSinePredictor(static_span=0.25)
+        bar_first_seen = None
+        zone_ref = None
+        still_y = None
+        moving = False
+        pending_second = None
+        key_held = False
+        last_release = -cd
+        t_start = last_seen = time.monotonic()
+        presses = 0
 
-        self._gauge_tracked("精準", GAUGE_CLICK_CD, decide, on_press=on_press)
+        def press_down():
+            nonlocal key_held
+            if use_split_key and not key_held:
+                self.scr.space_down()
+                key_held = True
+
+        def release_up():
+            nonlocal key_held
+            t_fire = time.monotonic()
+            if use_split_key:
+                if key_held:
+                    self.scr.space_up()
+                    key_held = False
+                else:
+                    self.scr.space(hold=0.0)
+            else:
+                self.scr.space(hold=0.0)
+            return t_fire
+
+        try:
+            while not self.stop_event.is_set() and time.monotonic() - t_start < 12:
+                a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
+                t = time.monotonic()
+                z = G.find_zone(a) if G.bar_visible(a) else None
+                if z is None:
+                    if t - last_seen > 0.3:
+                        break
+                    self._sleep(0.005)
+                    continue
+                if bar_first_seen is None:
+                    bar_first_seen = t
+                last_seen = t
+                zone_mid = (z[0] + z[1]) / 2
+                if zone_ref is not None and abs(zone_mid - zone_ref) > pred.zone_jump_px:
+                    pending_second = None
+                    still_y = None
+                    pred.reset()
+                zone_ref = zone_mid
+
+                # 已排定極速雙點第 2 下：直接鎖定原正中心時刻（sin(kπ)=0 無視振幅跳升）
+                if pending_second is not None and pending_second["strategy"] == "fast":
+                    t2_fire = max(pending_second["t_game"] - lat, last_release + cd)
+                    fire_in = t2_fire - t
+                    if fire_in <= PRE_PRESS_LEAD:
+                        press_down()
+                        if not self._wait_until(t2_fire):
+                            break
+                        t_fire = release_up()
+                        gap_ms = (t_fire - last_release) * 1000
+                        presses += 1
+                        last_release = t_fire
+                        pending_second = None
+                        pred.reset()
+                        self.log(f"  按下 #{presses} [極速雙點 2/2]（中心 {zone_mid:.0f}，距上擊 {gap_ms:.0f}ms）")
+                    else:
+                        self._sleep(min(0.005, max(0.001, fire_in - PRE_PRESS_LEAD)))
+                    continue
+
+                y, sc = G.find_arrow(a)
+                if y is not None and sc >= 0.55:
+                    # 開場 GameBeginTimer 期間指標靜止，先不送入擬合以免污染正弦波估計
+                    if presses == 0 and not moving:
+                        if still_y is None:
+                            still_y = y
+                        if abs(y - still_y) > 2.5:
+                            moving = True
+                            pred.update(t, y, zone_mid)
+                        elif t - bar_first_seen >= G.GAME_BEGIN_TIMER + 0.25:
+                            inner_lo = z[2] + self.cfg.center_margin
+                            inner_hi = z[3] - self.cfg.center_margin
+                            if inner_lo <= y <= inner_hi:
+                                press_down()
+                                t_fire = release_up()
+                                presses += 1
+                                last_release = t_fire
+                                pred.reset()
+                                self.log(f"  按下 #{presses} [靜止正中]（中心 {zone_mid:.0f}）")
+                            continue
+                        else:
+                            continue
+                    else:
+                        pred.update(t, y, zone_mid)
+
+                # 已排定半週期第 2 下：持續追蹤微調，若暫無擬合則退回 t1 + 1.0s 備援
+                if pending_second is not None and pending_second["strategy"] == "half_period":
+                    t2_base = pending_second["t_game"]
+                    t2_target = t2_base
+                    source = "物理備援 +1.0s"
+                    min_dt = max(0.0, last_release + cd + lat - t)
+                    max_dt = max(min_dt, (t2_base - t) + HALF_PERIOD_SNAP)
+                    dt_track = pred.next_crossing_dt(t, max_dt=max_dt, min_dt=min_dt)
+                    if dt_track is not None and abs((t + dt_track) - t2_base) <= HALF_PERIOD_SNAP:
+                        t2_target = t + dt_track
+                        shift_ms = (t2_target - t2_base) * 1000
+                        source = f"追蹤修正 {shift_ms:+.0f}ms"
+                    t2_fire = max(t2_target - lat, last_release + cd)
+                    fire_in = t2_fire - t
+                    if fire_in <= PRE_PRESS_LEAD:
+                        press_down()
+                        if not self._wait_until(t2_fire):
+                            break
+                        t_fire = release_up()
+                        presses += 1
+                        last_release = t_fire
+                        pending_second = None
+                        pred.reset()
+                        self.log(f"  按下 #{presses} [半週期 2/2]（{source}，中心 {zone_mid:.0f}）")
+                    else:
+                        self._sleep(min(0.005, max(0.001, fire_in - PRE_PRESS_LEAD)))
+                    continue
+
+                if t - last_release < cd:
+                    continue
+                yp, _, mode = pred.predict(t, lat)
+                if mode in ("empty", "single"):
+                    continue
+
+                inner_lo = z[2] + self.cfg.center_margin
+                inner_hi = z[3] - self.cfg.center_margin
+                r_eff = max(0.0, (z[3] - z[2]) / 2 - self.cfg.center_margin)
+                bar_h = (z[1] - z[0]) / G.GOOD_ZONE_RATIO
+
+                if mode == "static":
+                    if t - bar_first_seen < G.GAME_BEGIN_TIMER + 0.25:
+                        continue
+                    if inner_lo <= yp <= inner_hi:
+                        press_down()
+                        t_fire = release_up()
+                        presses += 1
+                        last_release = t_fire
+                        pred.reset()
+                        self.log(f"  按下 #{presses} [靜止正中]（中心 {zone_mid:.0f}）")
+                    continue
+
+                if mode == "sine":
+                    # 僅在首擊且不需額外跳過任何過零點（dt_fast < 1.0s）時評估極速雙點法
+                    if presses == 0 and sin_cd > 1e-6:
+                        min_fast = max(0.0, lat + cd - 0.005)
+                        dt_fast = pred.next_crossing_dt(t, max_dt=G.HALF_PERIOD, min_dt=min_fast)
+                        if dt_fast is not None:
+                            dt1 = dt_fast - cd
+                            amp1 = pred.amplitude(t, dt1)
+                            amp_limit = r_eff / sin_cd
+                            fire_in = dt1 - lat
+                            if amp1 is not None and amp1 <= amp_limit:
+                                if fire_in <= PRE_PRESS_LEAD:
+                                    t1_fire = t + max(0.0, fire_in)
+                                    t2_game = t + dt_fast
+                                    press_down()
+                                    if not self._wait_until(t1_fire):
+                                        break
+                                    t_fire = release_up()
+                                    presses += 1
+                                    last_release = t_fire
+                                    pending_second = {
+                                        "t_game": t2_game,
+                                        "zone_mid": zone_mid,
+                                        "strategy": "fast",
+                                    }
+                                    pred.reset()
+                                    win_ms = G.perfect_window(amp1, bar_h) * 1000
+                                    self.log(
+                                        f"  按下 #1 [極速雙點 1/2]"
+                                        f"（振幅 {amp1:.1f}px ≤ 門檻 {amp_limit:.1f}px，"
+                                        f"窗口 {win_ms:.0f}ms，中心 {zone_mid:.0f}）"
+                                    )
+                                continue
+
+                    # 振幅超過門檻、已錯過搶跑視窗或補點：走標準過零點（首擊排程 +1.0s）
+                    dt_cross = pred.next_crossing_dt(
+                        t, max_dt=lat + PRE_PRESS_LEAD, min_dt=max(0.0, lat - 0.005)
+                    )
+                    if dt_cross is not None:
+                        t1_fire = t + max(0.0, dt_cross - lat)
+                        t1_game = t + dt_cross
+                        amp_at_cross = pred.amplitude(t, dt_cross)
+                        press_down()
+                        if not self._wait_until(t1_fire):
+                            break
+                        t_fire = release_up()
+                        presses += 1
+                        last_release = t_fire
+                        pred.reset()
+                        if presses == 1:
+                            pending_second = {
+                                "t_game": t1_game + G.HALF_PERIOD,
+                                "zone_mid": zone_mid,
+                                "strategy": "half_period",
+                            }
+                            if amp_at_cross is not None:
+                                win_ms = G.perfect_window(amp_at_cross, bar_h) * 1000
+                                self.log(
+                                    f"  按下 #1 [半週期 1/2]"
+                                    f"（振幅 {amp_at_cross:.1f}px，窗口 {win_ms:.0f}ms，中心 {zone_mid:.0f}）"
+                                )
+                            else:
+                                self.log(f"  按下 #1 [半週期 1/2]（中心 {zone_mid:.0f}）")
+                        else:
+                            self.log(f"  按下 #{presses} [補點]（中心 {zone_mid:.0f}）")
+                    continue
+        finally:
+            if key_held and use_split_key:
+                self.scr.space_up()
 
     # ---------- 結算 ----------
     def _can_retry(self):

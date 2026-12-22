@@ -156,6 +156,12 @@ class Screen:
         time.sleep(hold)
         self._mouse.release(Button.left)
 
+    def space_down(self):
+        self._kb.press(Key.space)
+
+    def space_up(self):
+        self._kb.release(Key.space)
+
     def space(self, hold=0.018):
         self._kb.press(Key.space)
         time.sleep(hold)
