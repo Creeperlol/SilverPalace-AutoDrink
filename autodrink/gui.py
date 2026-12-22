@@ -26,7 +26,9 @@ def request_admin(script_path=None, module=None):
     """若目前非系統管理員身分，透過 UAC 要求提權並重啟自身。回傳 True 表示已啟動提權行程。"""
     if sys.platform != "win32" or is_admin() or "--no-elevate" in sys.argv:
         return False
-    if module:
+    if getattr(sys, "frozen", False):
+        args = [*sys.argv[1:], "--no-elevate"]
+    elif module:
         args = ["-m", module, *sys.argv[1:], "--no-elevate"]
     else:
         target = os.path.abspath(script_path or __file__)

@@ -18,5 +18,10 @@ dependencies = [
 [project.gui-scripts]
 autodrink = "autodrink.gui:main"
 
+[dependency-groups]
+dev = [
+    "pyinstaller>=6.10",
+]
+
 [tool.setuptools.packages.find]
 include = ["autodrink*"]

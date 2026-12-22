@@ -16,12 +16,26 @@ uv sync
 ```
 
 ## 啟動
-1. 雙擊 `start.bat`、執行 `uv run autodrink`、`uv run -m autodrink` 或 `uv run python autodrink_gui.py`，皆會自動透過 UAC 要求系統管理員身分開啟控制面板（遊戲需管理員權限才能接收點擊；若要停用自動提權可加上 `--no-elevate` 參數，但未提權時面板會顯示警告且點擊可能無效）。
+- **免安裝 Python（單一執行檔）**：直接雙擊 `SilverPalace-AutoDrink.exe` 即可（已內嵌 UAC 管理員提權資訊，設定檔 `settings.json` 與執行紀錄 `logs/run.log` 會產生於 `.exe` 同目錄）。
+- **從原始碼執行**：雙擊 `start.bat`、執行 `uv run autodrink`、`uv run -m autodrink` 或 `uv run python autodrink_gui.py`，皆會自動透過 UAC 要求系統管理員身分開啟控制面板（遊戲需管理員權限才能接收點擊；若要停用自動提權可加上 `--no-elevate` 參數，但未提權時面板會顯示警告且點擊可能無效）。
    - `start.bat` 會依序嘗試 `PYTHONW` 環境變數、既有 `.venv\Scripts\pythonw.exe`、`uv sync --frozen`、系統 `pythonw` 與 `pyw -3`。
-2. 進入咖啡工坊，於第一張訂單畫面按 `F8` 或「開始」。
-3. 再按一次 `F8` 即停止。
+
+1. 進入咖啡工坊，於第一張訂單畫面按 `F8` 或「開始」。
+2. 再按一次 `F8` 即停止。
 
 控制面板右上方的 `▲`／`▼` 按鈕可收合或展開設定區；視窗大小、位置與收合狀態會自動記錄於 `settings.json`。執行紀錄會寫入 `logs/run.log`（面板保留最近 500 行顯示）。
+
+## 打包為 `.exe`
+可執行 `build.bat` 或以下指令，在 `dist\SilverPalace-AutoDrink.exe` 產出免 Python 環境的單一執行檔：
+
+```powershell
+uv sync --frozen --group dev
+uv run --frozen --group dev pyinstaller --clean --noconfirm SilverPalace-AutoDrink.spec
+```
+
+- 辨識模板（`assets/`）會封裝於執行檔內；`settings.json` 與 `logs/` 則建立於 `.exe` 同目錄。
+- 執行檔內嵌 Windows UAC 管理員 manifest（`uac_admin=True`），雙擊即由系統跳出提權視窗。
+- 由於未進行程式碼簽章，部分防毒軟體或 Windows SmartScreen 可能會出現警告。
 
 ## 設定
 | 項目 | 說明 |
@@ -54,6 +68,8 @@ uv sync
 | 路徑 | 內容 |
 |---|---|
 | `start.bat` | Windows 自動提權啟動腳本 |
+| `build.bat` | Windows 單一執行檔建置腳本 |
+| `SilverPalace-AutoDrink.spec` | PyInstaller 單檔打包規格 |
 | `autodrink_gui.py` | 相容啟動層（供 `start.bat` 與直接執行使用） |
 | `autodrink/__init__.py` | 套件公開介面與延遲匯入 |
 | `autodrink/__main__.py` | `python -m autodrink` 啟動入口 |
