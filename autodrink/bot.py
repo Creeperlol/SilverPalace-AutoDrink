@@ -24,7 +24,12 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不領取"}
 FROTH_MODES = {"spam": "連打", "precise": "精準", "yellow": "黃區連打"}
-SCORE_MODES = {"target": "到目標分數停止", "max": "挑戰最高分"}
+SCORE_MODES = {
+    "target": "到目標分數停止",
+    "cap": "獎勵上限（25000分）",
+    "max": "挑戰最高分",
+}
+REWARD_CAP_SCORE = 25000    # 無盡模式 50 箱獎勵上限分數
 RESULT_SCREENS = ("score", "reward", "result")
 GAUGE_CLICK_CD = G.CLICK_CD + 0.005  # 規格冷卻 0.15s，預留 5ms 誤差邊界
 GAUGE_HOLD = 0.02                    # 空白鍵按住秒數（Step4 於 Released 觸發）
@@ -35,7 +40,7 @@ CROSS_LOOKAHEAD = 0.025              # 精準模式過中心排程視窗（秒�
 @dataclass
 class Settings:
     retries: int = 0            # 自動「重新挑戰」次數，0 表示結算後停止
-    score_mode: str = "target"  # target：到目標分數停止出餐；max：持續出餐挑戰最高分
+    score_mode: str = "target"  # target：到目標分數停止；cap：到 25000 分停止；max：挑戰最高分
     target_score: int = 15000   # 目標分數
     reward_mode: str = "auto"   # auto / manual / skip
     froth_mode: str = "spam"    # spam / precise / yellow
@@ -218,11 +223,19 @@ class Bot:
         self.log(f"完成第 {self.drinks} 杯（分數 {self.score.value}）")
         self.order = None
 
+    def _goal_score(self):
+        if self.cfg.score_mode == "cap":
+            return REWARD_CAP_SCORE
+        if self.cfg.score_mode == "target":
+            return self.cfg.target_score
+        return None
+
     def _check_target(self):
-        if (self.cfg.score_mode == "target" and not self.target_reached
-                and self.score.value >= self.cfg.target_score):
+        goal = self._goal_score()
+        if goal is not None and not self.target_reached and self.score.value >= goal:
             self.target_reached = True
-            self.log(f"已達目標分數 {self.score.value} ≥ {self.cfg.target_score}，停止出餐，等待計時結束")
+            label = "獎勵上限" if self.cfg.score_mode == "cap" else "目標分數"
+            self.log(f"已達{label} {self.score.value} ≥ {goal}，停止出餐，等待計時結束")
 
     # ---------- 牛奶打發 ----------
     def do_gauge(self):
@@ -392,8 +405,13 @@ class Bot:
 
     # ---------- 主迴圈 ----------
     def run(self):
-        goal = (f"目標 {self.cfg.target_score} 分" if self.cfg.score_mode == "target" else "挑戰最高分")
-        self.log(f"開始（{goal}，領獎：{REWARD_MODES[self.cfg.reward_mode]}，"
+        goal = self._goal_score()
+        goal_text = (
+            f"獎勵上限 {goal} 分" if self.cfg.score_mode == "cap"
+            else f"目標 {goal} 分" if goal is not None
+            else "挑戰最高分"
+        )
+        self.log(f"開始（{goal_text}，領獎：{REWARD_MODES[self.cfg.reward_mode]}，"
                  f"打發：{FROTH_MODES[self.cfg.froth_mode]}，重新挑戰 {self.cfg.retries} 次）")
         while not self.stop_event.is_set():
             img = self.scr.frame()

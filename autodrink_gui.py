@@ -88,14 +88,16 @@ class App:
         self.fold_btn.grid(row=0, column=1, sticky="e", padx=(4, 0))
 
         f = self.settings_frame = ttk.Frame(outer, padding=(0, 6, 0, 0))
+        score_cb = ttk.Combobox(f, textvariable=self.score_mode, values=list(SCORE_MODES.values()),
+                                state="readonly", width=18)
+        self.target_spin = ttk.Spinbox(f, from_=1000, to=100000, increment=1000, textvariable=self.target,
+                                       width=8)
         rows = [
             ("解析度", ttk.Combobox(f, textvariable=self.res, values=list(C.RESOLUTIONS), state="readonly",
                                   width=12)),
             ("重新挑戰次數", ttk.Spinbox(f, from_=0, to=99, textvariable=self.retries, width=6)),
-            ("分數模式", ttk.Combobox(f, textvariable=self.score_mode, values=list(SCORE_MODES.values()),
-                                   state="readonly", width=14)),
-            ("目標分數", ttk.Spinbox(f, from_=1000, to=100000, increment=1000, textvariable=self.target,
-                                  width=8)),
+            ("分數模式", score_cb),
+            ("目標分數", self.target_spin),
             ("營業獎勵", ttk.Combobox(f, textvariable=self.reward, values=list(REWARD_MODES.values()),
                                    state="readonly", width=12)),
             ("牛奶打發", ttk.Combobox(f, textvariable=self.froth, values=list(FROTH_MODES.values()),
@@ -123,6 +125,8 @@ class App:
         sb = ttk.Scrollbar(log_frame, orient="vertical", command=self.text.yview)
         sb.grid(row=0, column=1, sticky="ns")
         self.text.configure(yscrollcommand=sb.set)
+        score_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_target_state())
+        self._sync_target_state()
         self._apply_fold()
 
         self.q = queue.Queue()
@@ -167,7 +171,13 @@ class App:
     def toggle_fold(self):
         """收合／展開設定區，只留開始鈕與紀錄。"""
         self.collapsed.set(not self.collapsed.get())
+        score_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_target_state())
+        self._sync_target_state()
         self._apply_fold()
+
+    def _sync_target_state(self):
+        mode = self._key(SCORE_MODES, self.score_mode.get())
+        self.target_spin.configure(state="normal" if mode == "target" else "disabled")
 
     @staticmethod
     def _key(table, label):
