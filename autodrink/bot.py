@@ -456,15 +456,15 @@ class Bot:
     def _gauge_precise(self):
         """雙 Perfect 精準模式（預先 KeyDown，於目標時刻精準送出 KeyUp）。
 
-        - 若進場可於最近一次過零前搶跑至少一個冷卻時間，且預測振幅滿足
-          A(t1-) * |sin(π * cd)| ≤ 有效半寬，採用「單次過零極速雙點法」。
+        - 若進場可於最近一次過零前搶跑 0.15s（ClickCD），且預測振幅滿足
+          A(t1-) ≤ 0.11 * H，直接於過中心前 0.15s 觸發第 1 下、正中心補第 2 下。
         - 否則自動切換為「半週期過零雙點法」（+1.0s），不受隨機振幅跳升影響；
           等待期間持續追蹤修正，並保留物理備援時刻與目標區跳轉取消機制。
         """
         self.log("牛奶打發（精準）")
         cd = GAUGE_CLICK_CD
+        fast_cd = G.CLICK_CD
         lat = self.cfg.latency_ms / 1000
-        sin_cd = abs(math.sin(G.OMEGA * cd))
         use_split_key = (
             callable(getattr(self.scr, "space_down", None))
             and callable(getattr(self.scr, "space_up", None))
@@ -520,8 +520,9 @@ class Bot:
                 zone_ref = zone_mid
 
                 # 已排定極速雙點第 2 下：直接鎖定原正中心時刻（sin(kπ)=0 無視振幅跳升）
+                # 預留 1ms 避免浮點數誤差使間隔略小於 ClickCD(0.15s) 遭拒絕
                 if pending_second is not None and pending_second["strategy"] == "fast":
-                    t2_fire = max(pending_second["t_game"] - lat, last_release + cd)
+                    t2_fire = max(pending_second["t_game"] - lat, last_release + fast_cd + 0.001)
                     fire_in = t2_fire - t
                     if fire_in <= PRE_PRESS_LEAD:
                         press_down()
@@ -599,7 +600,6 @@ class Bot:
 
                 inner_lo = z[2] + self.cfg.center_margin
                 inner_hi = z[3] - self.cfg.center_margin
-                r_eff = max(0.0, (z[3] - z[2]) / 2 - self.cfg.center_margin)
                 bar_h = (z[1] - z[0]) / G.GOOD_ZONE_RATIO
 
                 if mode == "static":
@@ -616,13 +616,13 @@ class Bot:
 
                 if mode == "sine":
                     # 僅在首擊且不需額外跳過任何過零點（dt_fast < 1.0s）時評估極速雙點法
-                    if presses == 0 and sin_cd > 1e-6:
-                        min_fast = max(0.0, lat + cd - 0.005)
+                    if presses == 0:
+                        min_fast = max(0.0, lat + fast_cd - 0.005)
                         dt_fast = pred.next_crossing_dt(t, max_dt=G.HALF_PERIOD, min_dt=min_fast)
                         if dt_fast is not None:
-                            dt1 = dt_fast - cd
+                            dt1 = dt_fast - fast_cd
                             amp1 = pred.amplitude(t, dt1)
-                            amp_limit = r_eff / sin_cd
+                            amp_limit = 0.11 * bar_h
                             fire_in = dt1 - lat
                             if amp1 is not None and amp1 <= amp_limit:
                                 if fire_in <= PRE_PRESS_LEAD:
