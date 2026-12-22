@@ -47,11 +47,11 @@ class Settings:
     target_score: int = 15000   # 目標分數
     reward_mode: str = "auto"   # auto / manual / skip
     froth_mode: str = "spam"    # spam / precise / yellow / yellow_tap
-    spam_interval: float = 0.05  # 連打間隔秒數
-    yellow_interval: float = 0.02  # 黃區連打間隔秒數
+    spam_interval: float = 0.02  # 連打間隔秒數
+    yellow_interval: float = 0.015  # 黃區連打間隔秒數
     latency_ms: int = 60        # 精準模式按鍵延遲補償
     center_margin: int = 4      # 精準模式正中區內縮像素（1280 基準）
-    click_delay: float = 0.035  # 點擊間隔秒數
+    click_delay: float = 0.02   # 點擊間隔秒數
     prefetch: bool = True       # 完成一杯後預讀第二張訂單卡
     debug: bool = False         # 動作時存下截圖至 logs/
 
@@ -77,6 +77,7 @@ class Bot:
         self.prefetch_fails = 0
         self.score = ScoreTracker()
         self.target_reached = False
+        self._last_gauge_screen_check = 0.0
 
     # ---------- 工具 ----------
     def _sleep(self, s):
@@ -110,7 +111,7 @@ class Bot:
             if fast:
                 p = detect_panel(self.scr.grab_box(C.PANEL_TITLE_BOX))
                 if p == screen_name:
-                    self._sleep(0.01)
+                    self._sleep(0.004)
                     continue
                 if screen_name == "step1" and p == "step2":
                     return "step2"
@@ -119,7 +120,7 @@ class Bot:
             self._update_score_from_frame(img, s)
             if s != screen_name:
                 return s
-            self._sleep(0.01 if fast else 0.02)
+            self._sleep(0.004 if fast else 0.01)
         return None
 
     def _wait_for(self, screen_name, timeout, abort_screens=()):
@@ -131,7 +132,7 @@ class Bot:
                 if p == screen_name:
                     return "ok"
                 if p is not None or not abort_screens:
-                    self._sleep(0.01)
+                    self._sleep(0.004)
                     continue
             img = self.scr.frame()
             s = detect_screen(img)
@@ -140,14 +141,20 @@ class Bot:
                 return "ok"
             if s in abort_screens:
                 return "aborted"
-            self._sleep(0.01 if fast else 0.02)
+            self._sleep(0.004 if fast else 0.01)
         return "timeout"
 
-    def _stable_order(self, n=2, gap=0.03, nxt=False, first_img=None):
+    def _stable_order(self, n=2, gap=0.015, nxt=False, first_img=None):
         last = None
+        use_box = hasattr(self.scr, "grab_box_array")
+        ox, oy = C.ORDER_BOX[0], C.ORDER_BOX[1]
         for i in range(n):
-            img = first_img if (i == 0 and first_img is not None) else self.scr.frame()
-            o = read_order(img, nxt=nxt)
+            if i == 0 and first_img is not None:
+                o = read_order(first_img, nxt=nxt)
+            elif use_box:
+                o = read_order(self.scr.grab_box_array(C.ORDER_BOX), nxt=nxt, box_origin=(ox, oy))
+            else:
+                o = read_order(self.scr.frame(), nxt=nxt)
             if o is None or (last is not None and o != last):
                 return None
             last = o
@@ -191,7 +198,7 @@ class Bot:
                     return
             self.scr.click(C.PANEL_STEP1[k])
         if step1_items:
-            self._sleep(0.04)
+            self._sleep(0.02)
         if self.stop_event.is_set():
             return
         self._snap("step1")
@@ -234,7 +241,7 @@ class Bot:
                         return
                 self.scr.click(C.PANEL_STEP2[k])
             if step2_items:
-                self._sleep(0.04)
+                self._sleep(0.02)
             if self.stop_event.is_set():
                 return
             self._snap("step2")
@@ -243,6 +250,7 @@ class Bot:
             need_snow = "snow" in self.order
             if need_snow:
                 self.expect_gauge_until = now + 6.0
+                self._last_gauge_screen_check = time.monotonic()
             left = self._wait_leave("step2", 1.5)
             if left is not None and left not in RESULT_SCREENS and not need_snow:
                 self._done_drink()
@@ -307,10 +315,10 @@ class Bot:
                 self.scr.space(hold=GAUGE_HOLD)
                 presses += 1
                 self._sleep(self.cfg.spam_interval)
-            elif t - last_seen > 0.4:
+            elif t - last_seen > 0.25:
                 break
             else:
-                self._sleep(0.02)
+                self._sleep(0.01)
         self.log(f"  連打 {presses} 次")
 
     def _gauge_tracked(self, label, cd, decide, on_press=None):
@@ -329,9 +337,9 @@ class Bot:
             t = time.monotonic()
             z = G.find_zone(a) if G.bar_visible(a) else None
             if z is None:
-                if t - last_seen > 0.6:
+                if t - last_seen > 0.3:
                     break
-                self._sleep(0.01)
+                self._sleep(0.005)
                 continue
             last_seen = t
             y, sc = G.find_arrow(a)
@@ -378,9 +386,9 @@ class Bot:
             t = time.monotonic()
             z = G.find_zone(a) if G.bar_visible(a) else None
             if z is None:
-                if t - last_seen > 0.6:
+                if t - last_seen > 0.3:
                     break
-                self._sleep(0.01)
+                self._sleep(0.005)
                 continue
             last_seen = t
             y, sc = G.find_arrow(a)
@@ -389,7 +397,7 @@ class Bot:
                 presses += 1
                 self._sleep(self.cfg.yellow_interval)
             else:
-                self._sleep(0.01)
+                self._sleep(0.005)
         self.log(f"  黃區連點 {presses} 次")
 
     def _gauge_precise(self):
@@ -413,7 +421,7 @@ class Bot:
     def _can_retry(self):
         return self.retries_done < self.cfg.retries
 
-    def _retry(self, pt):
+    def _retry(self, pt, from_screen):
         self.retries_done += 1
         self.log(f"重新挑戰（{self.retries_done}/{self.cfg.retries}）")
         self.drinks = 0
@@ -425,7 +433,8 @@ class Bot:
         self.claim_tries = 0
         self.manual_notified = False
         self.scr.click(pt)
-        self._sleep(2.0)
+        self._sleep(0.2)
+        self._wait_leave(from_screen, 1.8)
 
     def do_score(self):
         if self.drinks > 0 or self.score.value > 0:
@@ -438,7 +447,7 @@ class Bot:
         self.expect_gauge_until = 0.0
         self.order = None
         self.scr.click(C.CONTINUE_CLICK)
-        self._sleep(1.0)
+        self._wait_leave("score", 1.0)
 
     def do_reward(self):
         mode = self.cfg.reward_mode
@@ -447,7 +456,8 @@ class Bot:
             self.log("領取獎勵")
             self._snap("reward")
             self.scr.click(C.CLAIM_BTN)
-            self._sleep(2.0)
+            self._sleep(0.3)
+            self._wait_leave("reward", 1.7)
             return
         if mode == "auto":
             self.log("領取似乎失敗（體力不足？），改為不領取")
@@ -458,13 +468,13 @@ class Bot:
             self._sleep(0.3)
             return
         if self._can_retry():
-            self._retry(C.REWARD_RETRY_BTN)
+            self._retry(C.REWARD_RETRY_BTN, "reward")
         else:
             self._finish("已達重新挑戰次數，停止。")
 
     def do_result(self):
         if self._can_retry():
-            self._retry(C.RETRY_BTN)
+            self._retry(C.RETRY_BTN, "result")
         else:
             self._finish("已達重新挑戰次數，停止。")
 
@@ -480,9 +490,21 @@ class Bot:
                  f"打發：{FROTH_MODES[self.cfg.froth_mode]}，重新挑戰 {self.cfg.retries} 次）")
         try:
             while not self.stop_event.is_set():
+                now = time.monotonic()
+                if (now < self.expect_gauge_until
+                        and hasattr(self.scr, "region_array")
+                        and now - self._last_gauge_screen_check < 0.25):
+                    a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
+                    if G.bar_visible(a) and G.find_zone(a):
+                        self.do_gauge()
+                    else:
+                        self._sleep(0.005)
+                    continue
                 img = self.scr.frame()
                 s = detect_screen(img)
                 now = time.monotonic()
+                if now < self.expect_gauge_until:
+                    self._last_gauge_screen_check = now
                 self.streak = (s, self.streak[1] + 1) if s == self.streak[0] else (s, 1)
                 if s is not None:
                     self.last_known = now
@@ -497,7 +519,7 @@ class Bot:
                     self.do_step2()
                 elif s in RESULT_SCREENS:
                     if self.streak[1] < 3:  # 結算畫面需連續出現才動作，避免過場誤判
-                        self._sleep(0.03)
+                        self._sleep(0.015)
                     elif s == "score":
                         self.do_score()
                     elif s == "reward":
@@ -509,12 +531,12 @@ class Bot:
                     if G.bar_visible(a) and G.find_zone(a):
                         self.do_gauge()
                     else:
-                        self._sleep(0.01)
+                        self._sleep(0.005)
                 else:
                     if self.cfg.debug and now - self.last_known > 4 and now - self.last_unknown_snap > 10:
                         self.last_unknown_snap = now
                         self._snap("unknown")
-                    self._sleep(0.02)
+                    self._sleep(0.01)
         finally:
             close = getattr(self.scr, "close", None)
             if callable(close):

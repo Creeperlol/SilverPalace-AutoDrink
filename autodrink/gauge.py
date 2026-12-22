@@ -74,7 +74,10 @@ def find_arrow(a):
     t = _arrow_template()
     th, tw = t.shape
     y0 = BAR_Y0 - th // 2 - 6
-    g = a[y0:BAR_Y1 + th // 2 + 6, ARROW_X0:ARROW_X1].astype(np.float32).mean(axis=2)
+    sub = a[y0:BAR_Y1 + th // 2 + 6, ARROW_X0:ARROW_X1]
+    g = (sub[:, :, 0].astype(np.float32)
+         + sub[:, :, 1].astype(np.float32)
+         + sub[:, :, 2].astype(np.float32)) * (1.0 / 3.0)
     gh, gw = g.shape
     if gh < th or gw < tw:
         return None, 0.0

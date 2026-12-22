@@ -31,6 +31,11 @@ def _load():
 
 
 TEMPLATES = _load()
+_TEMPLATE_DIGITS = [d for d, _ in TEMPLATES]
+_TEMPLATES_FLAT = (
+    np.stack([t.reshape(-1) for _, t in TEMPLATES]) if TEMPLATES
+    else np.empty((0, (Y1 - Y0) * DIGIT_W), dtype=np.float32)
+)
 
 
 def slot_box(k):
@@ -40,6 +45,10 @@ def slot_box(k):
 
 
 def _gray(img):
+    if isinstance(img, np.ndarray):
+        return (img[:, :, 0].astype(np.float32) * 0.299
+                + img[:, :, 1].astype(np.float32) * 0.587
+                + img[:, :, 2].astype(np.float32) * 0.114)
     return np.asarray(img.convert("L"), dtype=np.float32)
 
 
@@ -50,15 +59,18 @@ def _read_digit_crop(g, k, ox, oy):
     x1 -= ox
     y0 -= oy
     y1 -= oy
-    best = (None, -1.0)
+    if len(_TEMPLATES_FLAT) == 0:
+        return None, -1.0
+    best_d, best_c = None, -1.0
     for dx in (-1, 0, 1):
         for dy in (-1, 0, 1):
-            w = _norm(g[y0 + dy:y1 + dy, x0 + dx:x1 + dx])
-            for d, t in TEMPLATES:
-                c = float((w * t).sum())
-                if c > best[1]:
-                    best = (d, c)
-    return best
+            w = _norm(g[y0 + dy:y1 + dy, x0 + dx:x1 + dx]).reshape(-1)
+            scores = _TEMPLATES_FLAT @ w
+            idx = int(scores.argmax())
+            c = float(scores[idx])
+            if c > best_c:
+                best_d, best_c = _TEMPLATE_DIGITS[idx], c
+    return best_d, best_c
 
 
 def read_digit(g, k):
@@ -93,11 +105,12 @@ class ScoreTracker:
 
 
 def read_score(img):
-    """回傳分數整數；無法辨識則回傳 None。img 為 1280x720 的 PIL 影像。"""
-    if not TEMPLATES:
+    """回傳分數整數；無法辨識則回傳 None。img 為 1280x720 的 PIL 影像或 numpy RGB 陣列。"""
+    if len(_TEMPLATES_FLAT) == 0:
         return None
-    bx0, by0, _, _ = BOX
-    g = _gray(img.crop(BOX))
+    bx0, by0, bx1, by1 = BOX
+    sub = img[by0:by1, bx0:bx1] if isinstance(img, np.ndarray) else img.crop(BOX)
+    g = _gray(sub)
     digits = []
     for k in range(MAX_DIGITS):
         d, c = _read_digit_crop(g, k, bx0, by0)
