@@ -21,7 +21,12 @@ from .score import ScoreTracker, read_score
 from .vision import detect_panel, detect_screen, read_order
 
 REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不領取"}
-FROTH_MODES = {"spam": "連打", "precise": "精準", "yellow": "黃區連打"}
+FROTH_MODES = {
+    "spam": "連打",
+    "precise": "精準",
+    "yellow": "黃區連打",
+    "yellow_tap": "黃區連點",
+}
 SCORE_MODES = {
     "target": "到目標分數停止",
     "cap": "獎勵上限（25000分）",
@@ -41,7 +46,7 @@ class Settings:
     score_mode: str = "target"  # target：到目標分數停止；cap：到 25000 分停止；max：挑戰最高分
     target_score: int = 15000   # 目標分數
     reward_mode: str = "auto"   # auto / manual / skip
-    froth_mode: str = "spam"    # spam / precise / yellow
+    froth_mode: str = "spam"    # spam / precise / yellow / yellow_tap
     spam_interval: float = 0.05  # 連打間隔秒數
     yellow_interval: float = 0.02  # 黃區連打間隔秒數
     latency_ms: int = 60        # 精準模式按鍵延遲補償
@@ -281,6 +286,8 @@ class Bot:
             self._gauge_precise()
         elif self.cfg.froth_mode == "yellow":
             self._gauge_yellow()
+        elif self.cfg.froth_mode == "yellow_tap":
+            self._gauge_yellow_tap()
         else:
             self._gauge_spam()
         self.expect_gauge_until = 0.0
@@ -361,6 +368,29 @@ class Bot:
 
         presses = self._gauge_tracked("黃區連打", cd, decide)
         self.log(f"  黃區連打 {presses} 次")
+
+    def _gauge_yellow_tap(self):
+        self.log("牛奶打發（黃區連點）")
+        t_start = last_seen = time.monotonic()
+        presses = 0
+        while not self.stop_event.is_set() and time.monotonic() - t_start < 12:
+            a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
+            t = time.monotonic()
+            z = G.find_zone(a) if G.bar_visible(a) else None
+            if z is None:
+                if t - last_seen > 0.6:
+                    break
+                self._sleep(0.01)
+                continue
+            last_seen = t
+            y, sc = G.find_arrow(a)
+            if y is not None and sc >= 0.55 and z[0] <= y <= z[1]:
+                self.scr.space(hold=GAUGE_HOLD)
+                presses += 1
+                self._sleep(self.cfg.yellow_interval)
+            else:
+                self._sleep(0.01)
+        self.log(f"  黃區連點 {presses} 次")
 
     def _gauge_precise(self):
         def decide(t, _y, yp, z, pred, lat, mode):
