@@ -1,8 +1,8 @@
 """右上角分數辨識。分數靠右對齊、等寬數字，由右至左逐格比對。座標以 1280x720 為基準。"""
-import os
-
 import numpy as np
 from PIL import Image
+
+from .paths import DIGITS_DIR
 
 RIGHT = 1242.0      # 最右一位數字的右緣
 PITCH = 13.5        # 數字間距
@@ -11,8 +11,6 @@ Y0, Y1 = 28, 52
 MAX_DIGITS = 6
 MIN_CORR = 0.70     # 低於此相關係數視為非數字（已到圖示或背景）
 BOX = (1140, 22, 1260, 60)  # 擷取範圍
-
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "digits")
 
 
 def _norm(a):
@@ -24,15 +22,20 @@ def _norm(a):
 
 def _load():
     out = []
-    if not os.path.isdir(ASSETS):
+    if not DIGITS_DIR.is_dir():
         return out
-    for f in sorted(os.listdir(ASSETS)):
-        if f.endswith(".png"):
-            out.append((int(f[0]), _norm(np.asarray(Image.open(os.path.join(ASSETS, f)).convert("L")))))
+    for p in sorted(DIGITS_DIR.iterdir()):
+        if p.suffix == ".png":
+            out.append((int(p.name[0]), _norm(np.asarray(Image.open(p).convert("L")))))
     return out
 
 
 TEMPLATES = _load()
+_TEMPLATE_DIGITS = [d for d, _ in TEMPLATES]
+_TEMPLATES_FLAT = (
+    np.stack([t.reshape(-1) for _, t in TEMPLATES]) if TEMPLATES
+    else np.empty((0, (Y1 - Y0) * DIGIT_W), dtype=np.float32)
+)
 
 
 def slot_box(k):
@@ -42,21 +45,37 @@ def slot_box(k):
 
 
 def _gray(img):
+    if isinstance(img, np.ndarray):
+        return (img[:, :, 0].astype(np.float32) * 0.299
+                + img[:, :, 1].astype(np.float32) * 0.587
+                + img[:, :, 2].astype(np.float32) * 0.114)
     return np.asarray(img.convert("L"), dtype=np.float32)
+
+
+def _read_digit_crop(g, k, ox, oy):
+    """在相對於整張畫面的偏移 (ox, oy) 裁切陣列 g 中讀取第 k 位數字。"""
+    x0, y0, x1, y1 = slot_box(k)
+    x0 -= ox
+    x1 -= ox
+    y0 -= oy
+    y1 -= oy
+    if len(_TEMPLATES_FLAT) == 0:
+        return None, -1.0
+    best_d, best_c = None, -1.0
+    for dx in (-1, 0, 1):
+        for dy in (-1, 0, 1):
+            w = _norm(g[y0 + dy:y1 + dy, x0 + dx:x1 + dx]).reshape(-1)
+            scores = _TEMPLATES_FLAT @ w
+            idx = int(scores.argmax())
+            c = float(scores[idx])
+            if c > best_c:
+                best_d, best_c = _TEMPLATE_DIGITS[idx], c
+    return best_d, best_c
 
 
 def read_digit(g, k):
     """回傳 (數字, 相關係數)。g 為整張 1280x720 灰階陣列。"""
-    x0, y0, x1, y1 = slot_box(k)
-    best = (None, -1.0)
-    for dx in (-1, 0, 1):
-        for dy in (-1, 0, 1):
-            w = _norm(g[y0 + dy:y1 + dy, x0 + dx:x1 + dx])
-            for d, t in TEMPLATES:
-                c = float((w * t).sum())
-                if c > best[1]:
-                    best = (d, c)
-    return best
+    return _read_digit_crop(g, k, 0, 0)
 
 
 class ScoreTracker:
@@ -72,6 +91,11 @@ class ScoreTracker:
     def reset(self):
         self.__init__()
 
+    @property
+    def pending_higher(self):
+        """是否已讀到高於目前確認值的候選分數（尚未達確認次數）。"""
+        return self._cand is not None and self._cand > self.value
+
     def update(self, v):
         if v is None or v < self.value:
             return self.value
@@ -86,13 +110,15 @@ class ScoreTracker:
 
 
 def read_score(img):
-    """回傳分數整數；無法辨識則回傳 None。img 為 1280x720 的 PIL 影像。"""
-    if not TEMPLATES:
+    """回傳分數整數；無法辨識則回傳 None。img 為 1280x720 的 PIL 影像或 numpy RGB 陣列。"""
+    if len(_TEMPLATES_FLAT) == 0:
         return None
-    g = _gray(img)
+    bx0, by0, bx1, by1 = BOX
+    sub = img[by0:by1, bx0:bx1] if isinstance(img, np.ndarray) else img.crop(BOX)
+    g = _gray(sub)
     digits = []
     for k in range(MAX_DIGITS):
-        d, c = read_digit(g, k)
+        d, c = _read_digit_crop(g, k, bx0, by0)
         if c < MIN_CORR:
             break
         digits.append(d)

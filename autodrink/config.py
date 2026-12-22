@@ -51,12 +51,15 @@ REWARD_RETRY_BTN = (640, 659)
 RETRY_BTN_BOX = (705, 640, 915, 680)
 RETRY_BTN = (808, 659)
 
+# 訂單卡擷取範圍
+ORDER_BOX = (20, 120, 400, 350)
+
 # 計量條擷取範圍（僅擷取此區以提高幀率）
 GAUGE_CAPTURE_BOX = (790, 160, 910, 550)
 
 # 輪詢時擷取的區域（訂單卡、面板標題、重新挑戰按鈕、計量條）
 POLL_BOXES = [
-    (20, 120, 400, 350),
+    ORDER_BOX,
     PANEL_TITLE_BOX,
     RETRY_BTN_BOX,
     CONTINUE_TEXT_BOX,

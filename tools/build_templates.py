@@ -3,15 +3,20 @@
 用法：python build_templates.py <錄製資料夾>
 輸出：assets/templates/<品項>__<幀>.png（同品項可有多張）
 """
+import importlib
 import os
 import shutil
 import sys
+from pathlib import Path
 
 from PIL import Image
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
 from autodrink import config as C  # noqa: E402
+from autodrink.paths import TEMPLATES_DIR  # noqa: E402
 
 # 幀編號 -> 訂單品項（人工確認）
 TRUTH = {
@@ -51,18 +56,16 @@ HOLDOUT = {
 def main():
     folder = sys.argv[1]
     names = {f[:6]: f for f in os.listdir(folder) if f.endswith(".jpg")}
-    out = os.path.join(ROOT, "assets", "templates")
-    shutil.rmtree(out, ignore_errors=True)
-    os.makedirs(out)
+    shutil.rmtree(TEMPLATES_DIR, ignore_errors=True)
+    TEMPLATES_DIR.mkdir(parents=True)
     r = C.ORDER_SLOT_R
     for fid, items in TRUTH.items():
         im = Image.open(os.path.join(folder, names[fid])).convert("RGB")
         for x, key in zip(C.ORDER_SLOTS_X, items):
             im.crop((x - r, C.ORDER_SLOT_Y - r, x + r, C.ORDER_SLOT_Y + r)).save(
-                os.path.join(out, f"{key}__{fid}.png"))
-    print(len(os.listdir(out)), "templates")
+                TEMPLATES_DIR / f"{key}__{fid}.png")
+    print(len(os.listdir(TEMPLATES_DIR)), "templates")
 
-    import importlib
     from autodrink import vision
     importlib.reload(vision)
     ok = 0

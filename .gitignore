@@ -2,5 +2,17 @@
 recordings/
 logs/
 settings.json
+
+# Python 與打包產物
+.venv/
+venv/
 __pycache__/
-*.pyc
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# 編輯器設定
+.vscode/
+.idea/

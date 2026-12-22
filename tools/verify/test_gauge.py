@@ -4,8 +4,11 @@
 """
 import os
 import sys
+from pathlib import Path
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -40,6 +43,7 @@ def main():
         sheet.paste(crop, (i * W, 14))
         dr.text((i * W + 2, 1), f[:6] + " " + state[:1], fill="black")
     out = os.path.join(folder, "_key", f"gauge_test_{a}.jpg")
+    os.makedirs(os.path.dirname(out), exist_ok=True)
     sheet.save(out)
     print(out)
 

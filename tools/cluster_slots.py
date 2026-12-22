@@ -6,13 +6,20 @@
 """
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 from PIL import Image, ImageDraw
 
-SLOT_X = [135, 202, 269, 336]
-SLOT_Y = 185
-R = 26
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from autodrink import config as C  # noqa: E402
+
+SLOT_X = C.ORDER_SLOTS_X
+SLOT_Y = C.ORDER_SLOT_Y
+R = C.ORDER_SLOT_R
 
 
 def feat(im):

@@ -3,14 +3,20 @@
 用法：python build_digits.py <錄製資料夾>
 輸出：assets/digits/<數字>__<幀>_<位>.png
 """
+import importlib
 import os
 import shutil
 import sys
+from pathlib import Path
 
 from PIL import Image
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-sys.path.insert(0, ROOT)
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from autodrink import score as S  # noqa: E402
+from autodrink.paths import DIGITS_DIR  # noqa: E402
 
 # 幀編號 -> 畫面上的分數（人工確認）
 TRUTH = {
@@ -23,17 +29,15 @@ HOLDOUT = {"f00085": 0, "f00104": 120, "f00486": 3809}
 def main():
     folder = sys.argv[1]
     names = {f[:6]: f for f in os.listdir(folder) if f.endswith(".jpg")}
-    out = os.path.join(ROOT, "assets", "digits")
-    shutil.rmtree(out, ignore_errors=True)
-    os.makedirs(out)
-    from autodrink import score as S
+    shutil.rmtree(DIGITS_DIR, ignore_errors=True)
+    DIGITS_DIR.mkdir(parents=True)
     for fid, val in TRUTH.items():
         im = Image.open(os.path.join(folder, names[fid])).convert("L")
         for k, ch in enumerate(reversed(str(val))):
-            im.crop(S.slot_box(k)).save(os.path.join(out, f"{ch}__{fid}_{k}.png"))
-    print(len(os.listdir(out)), "digit templates:", sorted({f[0] for f in os.listdir(out)}))
+            im.crop(S.slot_box(k)).save(DIGITS_DIR / f"{ch}__{fid}_{k}.png")
+    digit_files = os.listdir(DIGITS_DIR)
+    print(len(digit_files), "digit templates:", sorted({f[0] for f in digit_files}))
 
-    import importlib
     importlib.reload(S)
     for fid, val in HOLDOUT.items():
         got = S.read_score(Image.open(os.path.join(folder, names[fid])).convert("RGB"))
