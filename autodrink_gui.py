@@ -1,11 +1,14 @@
 """白銀之城 咖啡工坊 自動調製 — 控制面板。
 
-需以系統管理員身分執行（start.bat 會自動提權）。
+需以系統管理員身分執行（直接執行或透過 start.bat 皆會自動提權）。
 F8：開始／停止。
 """
+import ctypes
 import json
 import os
 import queue
+import subprocess
+import sys
 import threading
 import tkinter as tk
 from tkinter import ttk
@@ -18,6 +21,29 @@ from autodrink.screen import Screen, is_admin
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SETTINGS_FILE = os.path.join(ROOT, "settings.json")
+
+
+def request_admin():
+    """若目前非系統管理員身分，透過 UAC 要求提權並重啟自身。回傳 True 表示已啟動提權行程。"""
+    if sys.platform != "win32" or is_admin() or "--no-elevate" in sys.argv:
+        return False
+    args = [os.path.abspath(__file__), *sys.argv[1:], "--no-elevate"]
+    params = subprocess.list2cmdline(args)
+    shell32 = ctypes.windll.shell32
+    shell32.ShellExecuteW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_wchar_p,
+        ctypes.c_int,
+    ]
+    shell32.ShellExecuteW.restype = ctypes.c_void_p
+    try:
+        res = shell32.ShellExecuteW(None, "runas", sys.executable, params, ROOT, 1)
+    except Exception:
+        return False
+    return (res or 0) > 32
 
 
 def load_settings():
@@ -188,6 +214,8 @@ class App:
 
 
 if __name__ == "__main__":
+    if request_admin():
+        sys.exit(0)
     root = tk.Tk()
     App(root)
     root.mainloop()
