@@ -121,7 +121,7 @@ class Bot:
             if s != screen_name:
                 return s
             self._sleep(0.004 if fast else 0.01)
-        return None
+        return "timeout"
 
     def _wait_for(self, screen_name, timeout, abort_screens=()):
         t0 = time.monotonic()
@@ -252,7 +252,8 @@ class Bot:
                 self.expect_gauge_until = now + 6.0
                 self._last_gauge_screen_check = time.monotonic()
             left = self._wait_leave("step2", 1.5)
-            if left is not None and left not in RESULT_SCREENS and not need_snow:
+            if (left != "timeout" and not self.stop_event.is_set()
+                    and left not in RESULT_SCREENS and not need_snow):
                 self._done_drink()
         elif now - self.step2_sent > 1.2:
             if self.step2_tries >= 3:  # 空白鍵似乎無效，重新點選
@@ -265,7 +266,8 @@ class Bot:
             self.step2_sent, self.step2_tries = now, self.step2_tries + 1
             need_snow = bool(self.order and "snow" in self.order)
             left = self._wait_leave("step2", 1.5)
-            if left is not None and left not in RESULT_SCREENS and not need_snow:
+            if (left != "timeout" and not self.stop_event.is_set()
+                    and left not in RESULT_SCREENS and not need_snow):
                 self._done_drink()
 
     def _done_drink(self):
