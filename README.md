@@ -8,15 +8,15 @@
 
 ## 需求
 - Windows 10／11
-- Python 3.10 以上
+- Python 3.10 以上（建議搭配 [uv](https://docs.astral.sh/uv/)，`.python-version` 鎖定 `3.12`）
 - 遊戲以 16:9 全螢幕執行（預設 2560×1440）
 
 ```powershell
-pip install -r requirements.txt
+uv sync
 ```
 
 ## 啟動
-1. 雙擊 `start.bat`、執行 `python autodrink_gui.py`，或執行 `python -m autodrink`，皆會自動透過 UAC 要求系統管理員身分開啟控制面板（遊戲需管理員權限才能接收點擊；若要停用自動提權可加上 `--no-elevate` 參數）。
+1. 雙擊 `start.bat`、執行 `uv run autodrink`、`uv run -m autodrink` 或 `uv run python autodrink_gui.py`，皆會自動透過 UAC 要求系統管理員身分開啟控制面板（遊戲需管理員權限才能接收點擊；若要停用自動提權可加上 `--no-elevate` 參數）。
 2. 進入咖啡工坊，於第一張訂單畫面按 `F8` 或「開始」。
 3. 再按一次 `F8` 即停止。
 
@@ -67,7 +67,9 @@ pip install -r requirements.txt
 | `tools/verify/` | 計量條與訂單離線驗證／模擬腳本 |
 | `docs/minigame_analysis.md` | 小遊戲分析筆記 |
 | `docs/minigame_logic.md` | 小遊戲邏輯規格 |
-| `pyproject.toml` | 專案設定與依賴定義 |
+| `pyproject.toml` | 專案設定、`gui-scripts` 與依賴定義 |
+| `uv.lock` | `uv` 依賴版本鎖定檔 |
+| `.python-version` | `uv` 預設 Python 版本 |
 
 `tools/` 與 `tools/verify/` 內的工具需搭配本機錄影（`tools/record.py` 產生，不納入版本控制）。
 

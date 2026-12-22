@@ -225,6 +225,8 @@ class App:
 
 def main(script_path=None, module=None):
     """啟動控制面板（必要時自動透過 UAC 提權重啟）。"""
+    if script_path is None and module is None:
+        module = "autodrink"
     if request_admin(script_path=script_path, module=module):
         sys.exit(0)
     root = tk.Tk()
