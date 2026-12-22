@@ -23,7 +23,7 @@ from .vision import detect_screen, read_order
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不領取"}
-FROTH_MODES = {"spam": "連打", "precise": "精準"}
+FROTH_MODES = {"spam": "連打", "precise": "精準", "yellow": "黃區連打"}
 SCORE_MODES = {"target": "到目標分數停止", "max": "挑戰最高分"}
 RESULT_SCREENS = ("score", "reward", "result")
 
@@ -34,8 +34,9 @@ class Settings:
     score_mode: str = "target"  # target：到目標分數停止出餐；max：持續出餐挑戰最高分
     target_score: int = 15000   # 目標分數
     reward_mode: str = "auto"   # auto / manual / skip
-    froth_mode: str = "spam"    # spam / precise
+    froth_mode: str = "spam"    # spam / precise / yellow
     spam_interval: float = 0.05  # 連打間隔秒數
+    yellow_interval: float = 0.02  # 黃區連打間隔秒數
     latency_ms: int = 60        # 精準模式按鍵延遲補償
     center_margin: int = 4      # 精準模式正中區內縮像素（1280 基準）
     click_delay: float = 0.035  # 點擊間隔秒數
@@ -202,6 +203,8 @@ class Bot:
     def do_gauge(self):
         if self.cfg.froth_mode == "precise":
             self._gauge_precise()
+        elif self.cfg.froth_mode == "yellow":
+            self._gauge_yellow()
         else:
             self._gauge_spam()
         self.expect_gauge_until = 0.0
@@ -224,6 +227,29 @@ class Bot:
             else:
                 self._sleep(0.02)
         self.log(f"  連打 {presses} 次")
+
+    def _gauge_yellow(self):
+        self.log("牛奶打發（黃區連打）")
+        t_start = last_seen = time.time()
+        presses = 0
+        while not self.stop_event.is_set() and time.time() - t_start < 12:
+            a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
+            t = time.time()
+            z = G.find_zone(a) if G.bar_visible(a) else None
+            if z is None:
+                if t - last_seen > 0.6:
+                    break
+                self._sleep(0.01)
+                continue
+            last_seen = t
+            y, sc = G.find_arrow(a)
+            if y is not None and sc >= 0.55 and z[0] <= y <= z[1]:
+                self.scr.space(hold=0.02)
+                presses += 1
+                self._sleep(self.cfg.yellow_interval)
+            else:
+                self._sleep(0.01)
+        self.log(f"  黃區連打 {presses} 次")
 
     def _gauge_precise(self):
         self.log("牛奶打發（精準）")
