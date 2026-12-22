@@ -18,7 +18,7 @@ from . import config as C
 from . import gauge as G
 from .paths import LOGS_DIR
 from .score import ScoreTracker, read_score
-from .vision import detect_screen, read_order
+from .vision import detect_panel, detect_screen, read_order
 
 REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不領取"}
 FROTH_MODES = {"spam": "連打", "precise": "精準", "yellow": "黃區連打"}
@@ -100,18 +100,34 @@ class Bot:
 
     def _wait_leave(self, screen_name, timeout):
         t0 = time.monotonic()
+        fast = screen_name in ("step1", "step2") and hasattr(self.scr, "grab_box")
         while time.monotonic() - t0 < timeout and not self.stop_event.is_set():
+            if fast:
+                p = detect_panel(self.scr.grab_box(C.PANEL_TITLE_BOX))
+                if p == screen_name:
+                    self._sleep(0.01)
+                    continue
+                if screen_name == "step1" and p == "step2":
+                    return "step2"
             img = self.scr.frame()
             s = detect_screen(img)
             self._update_score_from_frame(img, s)
             if s != screen_name:
                 return s
-            self._sleep(0.02)
+            self._sleep(0.01 if fast else 0.02)
         return None
 
     def _wait_for(self, screen_name, timeout, abort_screens=()):
         t0 = time.monotonic()
+        fast = screen_name in ("step1", "step2") and hasattr(self.scr, "grab_box")
         while time.monotonic() - t0 < timeout and not self.stop_event.is_set():
+            if fast:
+                p = detect_panel(self.scr.grab_box(C.PANEL_TITLE_BOX))
+                if p == screen_name:
+                    return "ok"
+                if p is not None or not abort_screens:
+                    self._sleep(0.01)
+                    continue
             img = self.scr.frame()
             s = detect_screen(img)
             self._update_score_from_frame(img, s)
@@ -119,13 +135,14 @@ class Bot:
                 return "ok"
             if s in abort_screens:
                 return "aborted"
-            self._sleep(0.02)
+            self._sleep(0.01 if fast else 0.02)
         return "timeout"
 
-    def _stable_order(self, n=2, gap=0.03, nxt=False):
+    def _stable_order(self, n=2, gap=0.03, nxt=False, first_img=None):
         last = None
         for i in range(n):
-            o = read_order(self.scr.frame(), nxt=nxt)
+            img = first_img if (i == 0 and first_img is not None) else self.scr.frame()
+            o = read_order(img, nxt=nxt)
             if o is None or (last is not None and o != last):
                 return None
             last = o
@@ -142,14 +159,15 @@ class Bot:
         self.stop_event.set()
 
     # ---------- 調製 ----------
-    def do_step1(self):
-        order = self._stable_order()
+    def do_step1(self, img=None):
+        first_img = img if img is not None else self.scr.frame()
+        order = self._stable_order(first_img=first_img)
         prefetched = False
         # 剛完成一杯時，第一張卡仍在播 Finish_Out 離場動畫（1.58 秒），
         # 下一筆訂單已顯示在第二張卡，可先行讀取以省下等待時間。
         if (order is None and self.cfg.prefetch and self.prefetch_fails < 2
                 and self.last_done is not None and time.monotonic() - self.last_done < 3.0):
-            order = self._stable_order(nxt=True)
+            order = self._stable_order(nxt=True, first_img=first_img)
             prefetched = order is not None
         if order is None:
             return
@@ -174,11 +192,15 @@ class Bot:
         self._snap("step1")
         self.scr.space()
         if not prefetched:
-            self._wait_leave("step1", 1.5)
+            left = self._wait_leave("step1", 1.5)
+            if left == "step2" and not self.stop_event.is_set() and not self.target_reached:
+                self.do_step2()
             return
         res = self._wait_for("step2", 1.5, abort_screens=RESULT_SCREENS)
         if res == "ok":
             self.prefetch_fails = 0
+            if not self.stop_event.is_set() and not self.target_reached:
+                self.do_step2()
             return
         if res == "aborted" or self.stop_event.is_set():
             return
@@ -440,7 +462,7 @@ class Bot:
                 if s in ("step1", "step2") and self.target_reached:
                     self._sleep(0.2)  # 已達目標：不再出餐，等計時結束進入結算
                 elif s == "step1":
-                    self.do_step1()
+                    self.do_step1(img)
                 elif s == "step2":
                     self.do_step2()
                 elif s in RESULT_SCREENS:

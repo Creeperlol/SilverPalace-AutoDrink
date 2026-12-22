@@ -102,6 +102,17 @@ def detect_screen(img):
     return name if sc[name] < _SCREENS[name][2] else None
 
 
+def detect_panel(title_img):
+    """僅比對 PANEL_TITLE_BOX 小圖，回傳 'step1' / 'step2' / None。"""
+    best_name, best_score = None, 1e9
+    for name in ("step1", "step2"):
+        t, _, thr = _SCREENS[name]
+        s = float(np.abs(_small(title_img, t.shape[1::-1]) - t).mean())
+        if s < thr and s < best_score:
+            best_name, best_score = name, s
+    return best_name
+
+
 _BEANS = [(k, t) for k, t in TEMPLATES if k.startswith("bean")]
 _TEMPLATES_ARR = np.stack([t for _, t in TEMPLATES]) if TEMPLATES else np.empty((0, FEAT, FEAT, 3), dtype=np.float32)
 _BEANS_ARR = np.stack([t for _, t in _BEANS]) if _BEANS else np.empty((0, FEAT, FEAT, 3), dtype=np.float32)

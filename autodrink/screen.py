@@ -82,11 +82,26 @@ class Screen:
             im = Image.frombuffer("RGB", raw.size, raw.bgra, "raw", "BGRX", 0, 1)
             return im.resize((C.BASE_W, C.BASE_H), Image.BILINEAR, reducing_gap=2.0)
 
+    def grab_box(self, box):
+        """只擷取指定單一區域（1280x720 基準座標），回傳該區域大小的 PIL RGB 影像。"""
+        return self._grab(box)
+
     def frame(self):
-        """只擷取判斷所需區域，貼到 1280x720 畫布後回傳 PIL 影像。"""
-        for box in C.POLL_BOXES:
-            x0, y0, x1, y1 = box
-            self._canvas[y0:y1, x0:x1] = np.asarray(self._grab(box))
+        """單次擷取整個視窗再裁切 POLL_BOXES 貼到 1280x720 畫布，減少多次 grab 開銷與畫面撕裂。"""
+        mon = {"left": self.left, "top": self.top, "width": self.w, "height": self.h}
+        raw = self.sct.grab(mon)
+        expected = raw.width * raw.height * 4
+        buf = raw.raw if len(raw.raw) == expected else raw.bgra
+        bgra = np.frombuffer(buf, dtype=np.uint8).reshape((raw.height, raw.width, 4))
+        for x0, y0, x1, y1 in C.POLL_BOXES:
+            rx0, ry0 = round(x0 * self.sx), round(y0 * self.sy)
+            rx1 = rx0 + round((x1 - x0) * self.sx)
+            ry1 = ry0 + round((y1 - y0) * self.sy)
+            sub = bgra[ry0:ry1, rx0:rx1, 2::-1]
+            target = (x1 - x0, y1 - y0)
+            if sub.shape[1] != target[0] or sub.shape[0] != target[1]:
+                sub = np.asarray(Image.fromarray(sub).resize(target, Image.BILINEAR))
+            self._canvas[y0:y1, x0:x1] = sub
         return Image.fromarray(self._canvas)
 
     def region_array(self, box):
