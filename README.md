@@ -16,7 +16,7 @@ pip install -r requirements.txt
 ```
 
 ## 啟動
-1. 雙擊 `start.bat`，或直接執行 `python autodrink_gui.py`，兩者皆會自動透過 UAC 要求系統管理員身分開啟控制面板（遊戲需管理員權限才能接收點擊；若要停用自動提權可加上 `--no-elevate` 參數）。
+1. 雙擊 `start.bat`、執行 `python autodrink_gui.py`，或執行 `python -m autodrink`，皆會自動透過 UAC 要求系統管理員身分開啟控制面板（遊戲需管理員權限才能接收點擊；若要停用自動提權可加上 `--no-elevate` 參數）。
 2. 進入咖啡工坊，於第一張訂單畫面按 `F8` 或「開始」。
 3. 再按一次 `F8` 即停止。
 
@@ -50,19 +50,26 @@ pip install -r requirements.txt
 ## 專案結構
 | 路徑 | 內容 |
 |---|---|
+| `autodrink/paths.py` | 專案目錄與資源路徑集中管理 |
 | `autodrink/config.py` | 座標設定（以 1280×720 為基準） |
 | `autodrink/vision.py` | 訂單與畫面辨識 |
-| `autodrink/gauge.py` | 牛奶打發計量條偵測 |
+| `autodrink/gauge.py` | 牛奶打發計量條偵測與阻尼正弦波預測 |
 | `autodrink/score.py` | 右上角分數辨識 |
 | `autodrink/screen.py` | 螢幕擷取與滑鼠鍵盤輸入 |
 | `autodrink/bot.py` | 主流程 |
-| `autodrink_gui.py` | 控制面板 |
-| `assets/` | 辨識模板 |
-| `tools/` | 錄影、分析、模板建立與測試工具 |
-| `notes/minigame_analysis.md` | 小遊戲分析筆記 |
-| `notes/minigame_logic.md` | 小遊戲邏輯規格 |
+| `autodrink/gui.py` | 控制面板主體 |
+| `autodrink/__main__.py` | `python -m autodrink` 啟動入口 |
+| `autodrink_gui.py` | 相容啟動層（供 `start.bat` 與直接執行使用） |
+| `assets/screens/` | 畫面判定模板與計量條箭頭 |
+| `assets/templates/` | 訂單品項圖示模板 |
+| `assets/digits/` | 分數數字模板 |
+| `tools/` | 錄影、關鍵幀與模板建立工具 |
+| `tools/verify/` | 計量條與訂單離線驗證／模擬腳本 |
+| `docs/minigame_analysis.md` | 小遊戲分析筆記 |
+| `docs/minigame_logic.md` | 小遊戲邏輯規格 |
+| `pyproject.toml` | 專案設定與依賴定義 |
 
-`tools/` 內的工具需搭配本機錄影（`tools/record.py` 產生，不納入版本控制）。
+`tools/` 與 `tools/verify/` 內的工具需搭配本機錄影（`tools/record.py` 產生，不納入版本控制）。
 
 ## 免責聲明
 - 本專案為個人學習與研究用途的非官方工具，與《白銀之城》開發商、發行商及營運方無任何關聯，亦未獲其授權或認可。

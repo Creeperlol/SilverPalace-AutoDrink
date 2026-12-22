@@ -8,7 +8,6 @@
 - reward：獎勵頁（三鍵）→ 依領獎模式處理
 - result：無獎勵頁（兩鍵）→ 依設定重新挑戰或停止
 """
-import os
 import threading
 import time
 from dataclasses import dataclass
@@ -17,10 +16,9 @@ import numpy as np
 
 from . import config as C
 from . import gauge as G
+from .paths import LOGS_DIR
 from .score import ScoreTracker, read_score
 from .vision import detect_screen, read_order
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不領取"}
 FROTH_MODES = {"spam": "連打", "precise": "精準", "yellow": "黃區連打"}
@@ -87,10 +85,9 @@ class Bot:
         def work():
             try:
                 img = self.scr.full_frame_new()
-                d = os.path.join(ROOT, "logs")
-                os.makedirs(d, exist_ok=True)
-                img.save(os.path.join(
-                    d, f"{time.strftime('%H%M%S')}_{int(time.time() * 1000) % 1000:03d}_{tag}.jpg"), quality=80)
+                LOGS_DIR.mkdir(parents=True, exist_ok=True)
+                img.save(LOGS_DIR / f"{time.strftime('%H%M%S')}_{int(time.time() * 1000) % 1000:03d}_{tag}.jpg",
+                         quality=80)
             except Exception as e:  # 除錯功能失敗不影響主流程
                 self.log(f"截圖失敗：{e}")
 
@@ -266,10 +263,13 @@ class Bot:
                 self._sleep(0.02)
         self.log(f"  連打 {presses} 次")
 
-    def _gauge_yellow(self):
-        self.log("牛奶打發（黃區連打）")
+    def _gauge_tracked(self, label, cd, decide, on_press=None):
+        """共用阻尼正弦波追蹤打發迴圈。
+
+        decide(t, y, yp, z, pred, lat, mode) 回傳等待秒數（>=0）以觸發空白鍵，或回傳 None 略過。
+        """
+        self.log(f"牛奶打發（{label}）")
         lat = self.cfg.latency_ms / 1000
-        cd = max(GAUGE_CLICK_CD, self.cfg.yellow_interval)
         pred = G.DampedSinePredictor()
         last_press = 0.0
         t_start = last_seen = time.time()
@@ -294,60 +294,47 @@ class Bot:
             yp, _, mode = pred.predict(t, lat)
             if mode in ("empty", "single"):
                 continue
-            if z[0] + YELLOW_MARGIN <= yp <= z[1] - YELLOW_MARGIN:
-                self.scr.space(hold=GAUGE_HOLD)
-                presses += 1
-                last_press = t
-                pred.reset()
+            wait_dt = decide(t, y, yp, z, pred, lat, mode)
+            if wait_dt is None:
+                continue
+            if wait_dt > 0.0:
+                self._sleep(wait_dt)
+                if self.stop_event.is_set():
+                    break
+            t_fire = time.time()
+            self.scr.space(hold=GAUGE_HOLD)
+            presses += 1
+            last_press = t_fire
+            pred.reset()
+            if on_press is not None:
+                on_press(presses, y, yp, z)
+        return presses
+
+    def _gauge_yellow(self):
+        cd = max(GAUGE_CLICK_CD, self.cfg.yellow_interval)
+
+        def decide(_t, _y, yp, z, _pred, _lat, _mode):
+            return 0.0 if z[0] + YELLOW_MARGIN <= yp <= z[1] - YELLOW_MARGIN else None
+
+        presses = self._gauge_tracked("黃區連打", cd, decide)
         self.log(f"  黃區連打 {presses} 次")
 
     def _gauge_precise(self):
-        self.log("牛奶打發（精準）")
-        lat = self.cfg.latency_ms / 1000
-        pred = G.DampedSinePredictor()
-        last_press = 0.0
-        t_start = last_seen = time.time()
-        presses = 0
-        while not self.stop_event.is_set() and time.time() - t_start < 12:
-            a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
-            t = time.time()
-            z = G.find_zone(a) if G.bar_visible(a) else None
-            if z is None:
-                if t - last_seen > 0.6:
-                    break
-                self._sleep(0.01)
-                continue
-            last_seen = t
-            y, sc = G.find_arrow(a)
-            if y is None or sc < 0.55:
-                continue
-            zone_mid = (z[0] + z[1]) / 2
-            pred.update(t, y, zone_mid)
-            if t - last_press < GAUGE_CLICK_CD:
-                continue
-            yp, _, mode = pred.predict(t, lat)
-            if mode in ("empty", "single"):
-                continue
+        def decide(t, _y, yp, z, pred, lat, mode):
             inner_lo = z[2] + self.cfg.center_margin
             inner_hi = z[3] - self.cfg.center_margin
-            hit_now = inner_lo <= yp <= inner_hi
-            wait_dt = 0.0
-            if not hit_now and mode == "sine":
+            if inner_lo <= yp <= inner_hi:
+                return 0.0
+            if mode == "sine":
                 dt_cross = pred.next_crossing_dt(t, lat + CROSS_LOOKAHEAD)
                 if dt_cross is not None and dt_cross >= lat:
-                    wait_dt = dt_cross - lat
-                    hit_now = True
-            if hit_now:
-                if wait_dt > 0.0:
-                    self._sleep(wait_dt)
-                    if self.stop_event.is_set():
-                        break
-                t_fire = time.time()
-                self.scr.space(hold=GAUGE_HOLD)
-                presses += 1
-                last_press = t_fire
-                pred.reset()
-                self.log(f"  按下 #{presses}（箭頭 {y:.0f}→預測 {yp:.0f}，正中區 {z[2]:.0f}~{z[3]:.0f}）")
+                    return dt_cross - lat
+            return None
+
+        def on_press(presses, y, yp, z):
+            self.log(f"  按下 #{presses}（箭頭 {y:.0f}→預測 {yp:.0f}，正中區 {z[2]:.0f}~{z[3]:.0f}）")
+
+        self._gauge_tracked("精準", GAUGE_CLICK_CD, decide, on_press=on_press)
 
     # ---------- 結算 ----------
     def _can_retry(self):

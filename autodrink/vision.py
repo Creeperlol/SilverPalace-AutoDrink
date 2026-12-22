@@ -1,12 +1,10 @@
 """影像辨識：訂單品項、目前步驟、計量條。輸入皆為 1280x720 的 PIL RGB 影像。"""
-import os
-
 import numpy as np
 from PIL import Image
 
 from . import config as C
+from .paths import SCREENS_DIR, TEMPLATES_DIR
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 FEAT = 20
 INNER = 0.70  # 只取格子中心比例，避開半透明背景
 
@@ -19,12 +17,11 @@ def _feat(im):
 
 
 def _load_templates():
-    tdir = os.path.join(ASSETS, "templates")
     out = []
-    for f in sorted(os.listdir(tdir)):
-        if f.endswith(".png"):
-            key = os.path.splitext(f)[0].split("__")[0]
-            out.append((key, _feat(Image.open(os.path.join(tdir, f)))))
+    for p in sorted(TEMPLATES_DIR.iterdir()):
+        if p.suffix == ".png":
+            key = p.stem.split("__")[0]
+            out.append((key, _feat(Image.open(p))))
     return out
 
 
@@ -77,7 +74,7 @@ def _small(im, size):
 
 
 _SCREENS = {
-    name: (_small(Image.open(os.path.join(ASSETS, f)), size), box, thr)
+    name: (_small(Image.open(SCREENS_DIR / f), size), box, thr)
     for name, f, box, size, thr in [
         ("step1", "panel_step1.png", C.PANEL_TITLE_BOX, (50, 12), 22.0),
         ("step2", "panel_step2.png", C.PANEL_TITLE_BOX, (50, 12), 22.0),

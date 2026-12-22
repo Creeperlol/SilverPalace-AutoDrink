@@ -1,6 +1,4 @@
 """右上角分數辨識。分數靠右對齊、等寬數字，由右至左逐格比對。座標以 1280x720 為基準。"""
-import os
-
 import numpy as np
 from PIL import Image
 
@@ -12,7 +10,7 @@ MAX_DIGITS = 6
 MIN_CORR = 0.70     # 低於此相關係數視為非數字（已到圖示或背景）
 BOX = (1140, 22, 1260, 60)  # 擷取範圍
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets", "digits")
+from .paths import DIGITS_DIR
 
 
 def _norm(a):
@@ -24,11 +22,11 @@ def _norm(a):
 
 def _load():
     out = []
-    if not os.path.isdir(ASSETS):
+    if not DIGITS_DIR.is_dir():
         return out
-    for f in sorted(os.listdir(ASSETS)):
-        if f.endswith(".png"):
-            out.append((int(f[0]), _norm(np.asarray(Image.open(os.path.join(ASSETS, f)).convert("L")))))
+    for p in sorted(DIGITS_DIR.iterdir()):
+        if p.suffix == ".png":
+            out.append((int(p.name[0]), _norm(np.asarray(Image.open(p).convert("L")))))
     return out
 
 

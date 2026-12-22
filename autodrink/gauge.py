@@ -1,9 +1,10 @@
 """牛奶打發計量條偵測與指標預測。座標以 1280x720 為基準，輸入為 numpy RGB 陣列（整張 1280x720）。"""
 import math
-import os
 
 import numpy as np
 from PIL import Image
+
+from .paths import SCREENS_DIR
 
 BAR_X0, BAR_X1 = 846, 858          # 長條內部取樣欄
 BAR_Y0, BAR_Y1 = 185, 526          # 長條內部有效範圍
@@ -11,13 +12,12 @@ ARROW_X0, ARROW_X1 = 804, 842      # 箭頭所在欄
 ZONE_R_MIN = 110                   # 金色區 R 通道下限
 CENTER_RATIO = 0.49                # 正中區佔金色區比例
 
-# 遊戲規格常數（notes/minigame_logic.md §6）
+# 遊戲規格常數（docs/minigame_logic.md §6）
 OMEGA = math.pi                    # 振盪角速度 π rad/s（0.5 Hz，週期 2.0s）
 DAMPING = 0.8                      # 阻尼係數 CursorDampingRatio
 CLICK_CD = 0.15                    # 最小點擊間隔 ClickCD（秒）
 MAX_FIT_AMP = 450.0                # 擬合振幅合理上限（避免奇異解發散）
 
-ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 _ARROW = None
 _ARROW_NORM = 0.0
 _ARROW_FFT_CACHE = {}
@@ -26,7 +26,7 @@ _ARROW_FFT_CACHE = {}
 def _arrow_template():
     global _ARROW, _ARROW_NORM
     if _ARROW is None:
-        t = np.asarray(Image.open(os.path.join(ASSETS, "arrow.png")).convert("L"), dtype=np.float32)
+        t = np.asarray(Image.open(SCREENS_DIR / "arrow.png").convert("L"), dtype=np.float32)
         _ARROW = t - t.mean()
         _ARROW_NORM = float(np.sqrt((_ARROW * _ARROW).sum()))
     return _ARROW

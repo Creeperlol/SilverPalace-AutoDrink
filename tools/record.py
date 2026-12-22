@@ -7,13 +7,18 @@
 停止：時間到、或於錄製資料夾內建立 stop.flag。
 """
 import argparse
-import os
+import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 from PIL import ImageGrab
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from autodrink.paths import RECORDINGS_DIR  # noqa: E402
 
 
 def main():
@@ -24,9 +29,9 @@ def main():
     ap.add_argument("--quality", type=int, default=80)
     args = ap.parse_args()
 
-    out = os.path.join(ROOT, "recordings", datetime.now().strftime("%Y%m%d_%H%M%S"))
-    os.makedirs(out, exist_ok=True)
-    stop_flag = os.path.join(out, "stop.flag")
+    out = RECORDINGS_DIR / datetime.now().strftime("%Y%m%d_%H%M%S")
+    out.mkdir(parents=True, exist_ok=True)
+    stop_flag = out / "stop.flag"
     print(f"recording -> {out}", flush=True)
 
     interval = 1.0 / args.fps
@@ -35,12 +40,12 @@ def main():
     while True:
         now = time.perf_counter()
         elapsed = now - t0
-        if elapsed >= args.duration or os.path.exists(stop_flag):
+        if elapsed >= args.duration or stop_flag.exists():
             break
         img = ImageGrab.grab(all_screens=False)
         if args.scale != 1:
             img = img.resize((int(img.width * args.scale), int(img.height * args.scale)))
-        img.save(os.path.join(out, f"f{n:05d}_{int(elapsed * 1000):07d}.jpg"), quality=args.quality)
+        img.save(out / f"f{n:05d}_{int(elapsed * 1000):07d}.jpg", quality=args.quality)
         n += 1
         sleep = interval - (time.perf_counter() - now)
         if sleep > 0:
