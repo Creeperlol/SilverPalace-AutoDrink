@@ -47,8 +47,11 @@ def _amber_kind(crop):
     return "syrup_hazelnut" if np.median(a[m, 0]) > AMBER_HUE_CUT else "syrup_caramel"
 
 
-def classify_slot(crop):
-    """回傳 (品項 key 或 None, 距離)。"""
+_AMBER_UNKNOWN = "__amber_unknown__"
+
+
+def _classify_slot_raw(crop):
+    """回傳 (品項 key / _AMBER_UNKNOWN / None, 距離)。"""
     v = _feat(crop)
     if v.std() < 18:
         return None, 999.0
@@ -56,11 +59,17 @@ def classify_slot(crop):
     best_d, best_k = scored[0]
     if best_k in AMBER and best_d <= MATCH_MAX:
         kind = _amber_kind(crop)
-        return kind, best_d
+        return (kind if kind is not None else _AMBER_UNKNOWN), best_d
     second = next((d for d, k in scored[1:] if k != best_k), 999.0)
     if best_d > MATCH_MAX or second - best_d < MATCH_MARGIN:
         return None, best_d
     return best_k, best_d
+
+
+def classify_slot(crop):
+    """回傳 (品項 key 或 None, 距離)。"""
+    k, d = _classify_slot_raw(crop)
+    return (None if k == _AMBER_UNKNOWN else k), d
 
 
 def _small(im, size):
@@ -161,11 +170,16 @@ def read_order(img, nxt=False):
         cx, cy = x + dx, C.ORDER_SLOT_Y + dy
         crop = img.crop((cx - r, cy - r, cx + r, cy + r))
         if i == 0:
-            k, _ = classify_slot(crop)
+            k, _ = _classify_slot_raw(crop)
+            if k == _AMBER_UNKNOWN:
+                return None
             if k is None or not k.startswith("bean"):
                 k = _classify_bean(crop)
         else:
-            k, _ = classify_slot(crop)
+            k, _ = _classify_slot_raw(crop)
+            if k == _AMBER_UNKNOWN:
+                # 確認為糖漿瓶但色相樣本不足，放棄整張卡避免截斷訂單
+                return None
         if k is None:
             break
         items.append(k)

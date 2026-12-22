@@ -26,6 +26,10 @@ REWARD_MODES = {"auto": "自動領取", "manual": "手動領取", "skip": "不�
 FROTH_MODES = {"spam": "連打", "precise": "精準", "yellow": "黃區連打"}
 SCORE_MODES = {"target": "到目標分數停止", "max": "挑戰最高分"}
 RESULT_SCREENS = ("score", "reward", "result")
+GAUGE_CLICK_CD = G.CLICK_CD + 0.005  # 規格冷卻 0.15s，預留 5ms 誤差邊界
+GAUGE_HOLD = 0.02                    # 空白鍵按住秒數（Step4 於 Released 觸發）
+YELLOW_MARGIN = 6                    # 黃區預測內縮像素（1280 基準，吸收延遲誤差）
+CROSS_LOOKAHEAD = 0.025              # 精準模式過中心排程視窗（秒）
 
 
 @dataclass
@@ -87,10 +91,18 @@ class Bot:
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _update_score_from_frame(self, img, screen_name):
+        if screen_name not in RESULT_SCREENS:
+            self.score.update(read_score(img))
+            self._check_target()
+
     def _wait_leave(self, screen_name, timeout):
         t0 = time.time()
         while time.time() - t0 < timeout and not self.stop_event.is_set():
-            if detect_screen(self.scr.frame()) != screen_name:
+            img = self.scr.frame()
+            s = detect_screen(img)
+            self._update_score_from_frame(img, s)
+            if s != screen_name:
                 return True
             self._sleep(0.02)
         return False
@@ -98,7 +110,10 @@ class Bot:
     def _wait_for(self, screen_name, timeout):
         t0 = time.time()
         while time.time() - t0 < timeout and not self.stop_event.is_set():
-            if detect_screen(self.scr.frame()) == screen_name:
+            img = self.scr.frame()
+            s = detect_screen(img)
+            self._update_score_from_frame(img, s)
+            if s == screen_name:
                 return True
             self._sleep(0.02)
         return False
@@ -126,7 +141,7 @@ class Bot:
     def do_step1(self):
         order = self._stable_order()
         prefetched = False
-        # 剛完成一杯時，第一張卡仍在播「This is delicious!」動畫（約 1.2 秒），
+        # 剛完成一杯時，第一張卡仍在播 Finish_Out 離場動畫（1.58 秒），
         # 下一筆訂單已顯示在第二張卡，可先行讀取以省下等待時間。
         if (order is None and self.cfg.prefetch and self.prefetch_fails < 2
                 and time.time() - self.last_done < 3.0):
@@ -138,11 +153,13 @@ class Bot:
         self.step2_sent = 0.0
         self.step2_tries = 0
         self.log(f"訂單：{self._fmt(order)}" + ("（預讀）" if prefetched else ""))
-        for k in order:
-            if k in C.STEP1_ITEMS:
-                self.scr.click(C.PANEL_STEP1[k])
+        step1_items = [k for k in order if k in C.STEP1_ITEMS]
+        for i, k in enumerate(step1_items):
+            if i > 0:
                 self._sleep(self.cfg.click_delay)
-        self._sleep(0.04)
+            self.scr.click(C.PANEL_STEP1[k])
+        if step1_items:
+            self._sleep(0.04)
         self._snap("step1")
         self.scr.space()
         if not prefetched:
@@ -150,6 +167,8 @@ class Bot:
             return
         if self._wait_for("step2", 1.5):
             self.prefetch_fails = 0
+            return
+        if self.stop_event.is_set():
             return
         self.prefetch_fails += 1
         self.order = None
@@ -166,19 +185,22 @@ class Bot:
                 return
         now = time.time()
         if self.step2_sent == 0.0:
-            for k in self.order:
-                if k in C.STEP2_ITEMS:
-                    self.scr.click(C.PANEL_STEP2[k])
+            step2_items = [k for k in self.order if k in C.STEP2_ITEMS]
+            for i, k in enumerate(step2_items):
+                if i > 0:
                     self._sleep(self.cfg.click_delay)
-            self._sleep(0.04)
+                self.scr.click(C.PANEL_STEP2[k])
+            if step2_items:
+                self._sleep(0.04)
             self._snap("step2")
             self.scr.space()
             self.step2_sent, self.step2_tries = now, 1
-            if "snow" in self.order:
+            need_snow = "snow" in self.order
+            if need_snow:
                 self.expect_gauge_until = now + 6.0
-            else:
+            left = self._wait_leave("step2", 1.5)
+            if left and not need_snow:
                 self._done_drink()
-            self._wait_leave("step2", 1.5)
         elif now - self.step2_sent > 1.2:
             if self.step2_tries >= 3:  # 空白鍵似乎無效，重新點選
                 self.log("Step2 未送出，重新點選")
@@ -186,6 +208,9 @@ class Bot:
                 return
             self.scr.space()
             self.step2_sent, self.step2_tries = now, self.step2_tries + 1
+            need_snow = bool(self.order and "snow" in self.order)
+            if self._wait_leave("step2", 1.5) and not need_snow:
+                self._done_drink()
 
     def _done_drink(self):
         self.last_done = time.time()
@@ -219,7 +244,7 @@ class Bot:
             t = time.time()
             if G.bar_visible(a) and G.find_zone(a):
                 last_seen = t
-                self.scr.space(hold=0.02)
+                self.scr.space(hold=GAUGE_HOLD)
                 presses += 1
                 self._sleep(self.cfg.spam_interval)
             elif t - last_seen > 0.4:
@@ -230,31 +255,9 @@ class Bot:
 
     def _gauge_yellow(self):
         self.log("牛奶打發（黃區連打）")
-        t_start = last_seen = time.time()
-        presses = 0
-        while not self.stop_event.is_set() and time.time() - t_start < 12:
-            a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
-            t = time.time()
-            z = G.find_zone(a) if G.bar_visible(a) else None
-            if z is None:
-                if t - last_seen > 0.6:
-                    break
-                self._sleep(0.01)
-                continue
-            last_seen = t
-            y, sc = G.find_arrow(a)
-            if y is not None and sc >= 0.55 and z[0] <= y <= z[1]:
-                self.scr.space(hold=0.02)
-                presses += 1
-                self._sleep(self.cfg.yellow_interval)
-            else:
-                self._sleep(0.01)
-        self.log(f"  黃區連打 {presses} 次")
-
-    def _gauge_precise(self):
-        self.log("牛奶打發（精準）")
         lat = self.cfg.latency_ms / 1000
-        hist = []
+        cd = max(GAUGE_CLICK_CD, self.cfg.yellow_interval)
+        pred = G.DampedSinePredictor()
         last_press = 0.0
         t_start = last_seen = time.time()
         presses = 0
@@ -265,25 +268,73 @@ class Bot:
             if z is None:
                 if t - last_seen > 0.6:
                     break
+                self._sleep(0.01)
                 continue
             last_seen = t
             y, sc = G.find_arrow(a)
             if y is None or sc < 0.55:
                 continue
-            hist = [(ht, hy) for ht, hy in hist if t - ht < 0.25] + [(t, y)]
-            if len(hist) < 2 or t - last_press < 0.35:
+            zone_mid = (z[0] + z[1]) / 2
+            pred.update(t, y, zone_mid)
+            if t - last_press < cd:
                 continue
-            (t0, y0), (t1, y1) = hist[0], hist[-1]
-            v = (y1 - y0) / (t1 - t0) if t1 > t0 else 0.0
-            if abs(v) < 30:  # 箭頭靜止（已完成或過場）
+            yp, _, mode = pred.predict(t, lat)
+            if mode in ("empty", "single"):
                 continue
-            yp = y1 + v * lat
-            if z[2] + self.cfg.center_margin <= yp <= z[3] - self.cfg.center_margin:
-                self.scr.space()
+            if z[0] + YELLOW_MARGIN <= yp <= z[1] - YELLOW_MARGIN:
+                self.scr.space(hold=GAUGE_HOLD)
                 presses += 1
                 last_press = t
-                hist = []
-                self.log(f"  按下 #{presses}（箭頭 {y1:.0f}→預測 {yp:.0f}，正中區 {z[2]:.0f}~{z[3]:.0f}）")
+                pred.reset()
+        self.log(f"  黃區連打 {presses} 次")
+
+    def _gauge_precise(self):
+        self.log("牛奶打發（精準）")
+        lat = self.cfg.latency_ms / 1000
+        pred = G.DampedSinePredictor()
+        last_press = 0.0
+        t_start = last_seen = time.time()
+        presses = 0
+        while not self.stop_event.is_set() and time.time() - t_start < 12:
+            a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
+            t = time.time()
+            z = G.find_zone(a) if G.bar_visible(a) else None
+            if z is None:
+                if t - last_seen > 0.6:
+                    break
+                self._sleep(0.01)
+                continue
+            last_seen = t
+            y, sc = G.find_arrow(a)
+            if y is None or sc < 0.55:
+                continue
+            zone_mid = (z[0] + z[1]) / 2
+            pred.update(t, y, zone_mid)
+            if t - last_press < GAUGE_CLICK_CD:
+                continue
+            yp, _, mode = pred.predict(t, lat)
+            if mode in ("empty", "single"):
+                continue
+            inner_lo = z[2] + self.cfg.center_margin
+            inner_hi = z[3] - self.cfg.center_margin
+            hit_now = inner_lo <= yp <= inner_hi
+            wait_dt = 0.0
+            if not hit_now and mode == "sine":
+                dt_cross = pred.next_crossing_dt(t, lat + CROSS_LOOKAHEAD)
+                if dt_cross is not None and dt_cross >= lat:
+                    wait_dt = dt_cross - lat
+                    hit_now = True
+            if hit_now:
+                if wait_dt > 0.0:
+                    self._sleep(wait_dt)
+                    if self.stop_event.is_set():
+                        break
+                t_fire = time.time()
+                self.scr.space(hold=GAUGE_HOLD)
+                presses += 1
+                last_press = t_fire
+                pred.reset()
+                self.log(f"  按下 #{presses}（箭頭 {y:.0f}→預測 {yp:.0f}，正中區 {z[2]:.0f}~{z[3]:.0f}）")
 
     # ---------- 結算 ----------
     def _can_retry(self):
@@ -292,6 +343,12 @@ class Bot:
     def _retry(self, pt):
         self.retries_done += 1
         self.log(f"重新挑戰（{self.retries_done}/{self.cfg.retries}）")
+        self.drinks = 0
+        self.score.reset()
+        self.target_reached = False
+        self.order = None
+        self.expect_gauge_until = 0.0
+        self.last_done = 0.0
         self.claim_tries = 0
         self.manual_notified = False
         self.scr.click(pt)
