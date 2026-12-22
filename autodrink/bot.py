@@ -68,12 +68,16 @@ class Bot:
         self.expect_gauge_until = 0.0
         self.retries_done = 0
         self.drinks = 0
+        self.failures = 0
         self.claim_tries = 0
         self.manual_notified = False
         self.streak = (None, 0)
         self.last_known = time.monotonic()
         self.last_unknown_snap = 0.0
         self.last_done = None
+        self._last_done_score = None
+        self._last_done_order = None
+        self._score_seen_since_done = False
         self.prefetch_fails = 0
         self.score = ScoreTracker()
         self.target_reached = False
@@ -101,7 +105,10 @@ class Bot:
 
     def _update_score_from_frame(self, img, screen_name):
         if screen_name not in RESULT_SCREENS:
-            self.score.update(read_score(img))
+            v = read_score(img)
+            if v is not None:
+                self._score_seen_since_done = True
+            self.score.update(v)
             self._check_target()
 
     def _wait_leave(self, screen_name, timeout):
@@ -207,6 +214,8 @@ class Bot:
             left = self._wait_leave("step1", 1.5)
             if left == "step2" and not self.stop_event.is_set() and not self.target_reached:
                 self.do_step2()
+            elif left == "timeout" and not self.stop_event.is_set():
+                self.log("Step1 送出未進入 Step2，重試")
             return
         res = self._wait_for("step2", 1.5, abort_screens=RESULT_SCREENS)
         if res == "ok":
@@ -270,10 +279,30 @@ class Bot:
                     and left not in RESULT_SCREENS and not need_snow):
                 self._done_drink()
 
+    def _reset_round_stats(self):
+        self.drinks = 0
+        self.failures = 0
+        self._last_done_score = None
+        self._last_done_order = None
+        self._score_seen_since_done = False
+
     def _done_drink(self):
+        now_score = self.score.value
+        # 上一杯若實際製作失敗（訂單不符），右上角分數會停留在原值且無更高候選分數。
+        if (self._last_done_score is not None and self._last_done_score > 0
+                and self._score_seen_since_done and not self.score.pending_higher
+                and now_score == self._last_done_score):
+            self.failures += 1
+            if self.drinks > 0:
+                self.drinks -= 1
+            prev = self._fmt(self._last_done_order) if self._last_done_order else "未知"
+            self.log(f"製作失敗（分數停在 {now_score}，前一杯：{prev}）")
         self.last_done = time.monotonic()
         self.drinks += 1
-        self.log(f"完成第 {self.drinks} 杯（分數 {self.score.value}）")
+        self.log(f"完成第 {self.drinks} 杯（分數 {now_score}）")
+        self._last_done_score = now_score
+        self._last_done_order = self.order
+        self._score_seen_since_done = False
         self.order = None
 
     def _goal_score(self):
@@ -426,7 +455,7 @@ class Bot:
     def _retry(self, pt, from_screen):
         self.retries_done += 1
         self.log(f"重新挑戰（{self.retries_done}/{self.cfg.retries}）")
-        self.drinks = 0
+        self._reset_round_stats()
         self.score.reset()
         self.target_reached = False
         self.order = None
@@ -439,11 +468,12 @@ class Bot:
         self._wait_leave(from_screen, 1.8)
 
     def do_score(self):
-        if self.drinks > 0 or self.score.value > 0:
-            self.log(f"營業完成，本場共 {self.drinks} 杯，分數約 {self.score.value}")
+        if self.drinks > 0 or self.failures > 0 or self.score.value > 0:
+            fail_text = f"，製作失敗 {self.failures} 杯" if self.failures > 0 else ""
+            self.log(f"營業完成，本場共 {self.drinks} 杯{fail_text}，分數約 {self.score.value}")
         else:
             self.log("結算畫面，繼續")
-        self.drinks = 0
+        self._reset_round_stats()
         self.score.reset()
         self.target_reached = False
         self.expect_gauge_until = 0.0
@@ -511,8 +541,7 @@ class Bot:
                 if s is not None:
                     self.last_known = now
                 if s not in RESULT_SCREENS:
-                    self.score.update(read_score(img))
-                    self._check_target()
+                    self._update_score_from_frame(img, s)
                 if s in ("step1", "step2") and self.target_reached:
                     self._sleep(0.2)  # 已達目標：不再出餐，等計時結束進入結算
                 elif s == "step1":

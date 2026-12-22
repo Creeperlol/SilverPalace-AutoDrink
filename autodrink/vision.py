@@ -47,18 +47,20 @@ def _amber_kind(crop):
 
 
 _AMBER_UNKNOWN = "__amber_unknown__"
+_SLOT_UNKNOWN = "__slot_unknown__"
 
 
 _TEMPLATE_KEYS = [k for k, _ in TEMPLATES]
 
 
 def _classify_slot_raw(crop):
-    """回傳 (品項 key / _AMBER_UNKNOWN / None, 距離)。"""
+    """回傳 (品項 key / _AMBER_UNKNOWN / _SLOT_UNKNOWN / None, 距離)。
+    None 僅代表空白格；格內有明顯圖示但無法可靠辨識時回傳 _SLOT_UNKNOWN。"""
     v = _feat(crop)
     if v.std() < 18:
         return None, 999.0
     if len(_TEMPLATES_ARR) == 0:
-        return None, 999.0
+        return _SLOT_UNKNOWN, 999.0
     dists = np.abs(_TEMPLATES_ARR - v).mean(axis=(1, 2, 3))
     order = np.argsort(dists)
     best_i = int(order[0])
@@ -68,14 +70,14 @@ def _classify_slot_raw(crop):
         return (kind if kind is not None else _AMBER_UNKNOWN), best_d
     second = next((float(dists[i]) for i in order[1:] if _TEMPLATE_KEYS[i] != best_k), 999.0)
     if best_d > MATCH_MAX or second - best_d < MATCH_MARGIN:
-        return None, best_d
+        return _SLOT_UNKNOWN, best_d
     return best_k, best_d
 
 
 def classify_slot(crop):
     """回傳 (品項 key 或 None, 距離)。"""
     k, d = _classify_slot_raw(crop)
-    return (None if k == _AMBER_UNKNOWN else k), d
+    return (None if k in (_AMBER_UNKNOWN, _SLOT_UNKNOWN) else k), d
 
 
 def _small(im, size):
@@ -295,12 +297,12 @@ def read_order(img, nxt=False, box_origin=(0, 0)):
             k, _ = _classify_slot_raw(crop)
             if k == _AMBER_UNKNOWN:
                 return None
-            if k is None or not k.startswith("bean"):
+            if k is None or k == _SLOT_UNKNOWN or not k.startswith("bean"):
                 k = _classify_bean(crop)
         else:
             k, _ = _classify_slot_raw(crop)
-            if k == _AMBER_UNKNOWN:
-                # 確認為糖漿瓶但色相樣本不足，放棄整張卡避免截斷訂單
+            if k in (_AMBER_UNKNOWN, _SLOT_UNKNOWN):
+                # 確認格內有圖示但無法可靠辨識，放棄整張卡避免截斷訂單
                 return None
         if k is None:
             break

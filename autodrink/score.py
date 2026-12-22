@@ -91,6 +91,11 @@ class ScoreTracker:
     def reset(self):
         self.__init__()
 
+    @property
+    def pending_higher(self):
+        """是否已讀到高於目前確認值的候選分數（尚未達確認次數）。"""
+        return self._cand is not None and self._cand > self.value
+
     def update(self, v):
         if v is None or v < self.value:
             return self.value
