@@ -2,6 +2,8 @@
 import numpy as np
 from PIL import Image
 
+from .paths import DIGITS_DIR
+
 RIGHT = 1242.0      # 最右一位數字的右緣
 PITCH = 13.5        # 數字間距
 DIGIT_W = 12
@@ -9,8 +11,6 @@ Y0, Y1 = 28, 52
 MAX_DIGITS = 6
 MIN_CORR = 0.70     # 低於此相關係數視為非數字（已到圖示或背景）
 BOX = (1140, 22, 1260, 60)  # 擷取範圍
-
-from .paths import DIGITS_DIR
 
 
 def _norm(a):
@@ -43,9 +43,13 @@ def _gray(img):
     return np.asarray(img.convert("L"), dtype=np.float32)
 
 
-def read_digit(g, k):
-    """回傳 (數字, 相關係數)。g 為整張 1280x720 灰階陣列。"""
+def _read_digit_crop(g, k, ox, oy):
+    """在相對於整張畫面的偏移 (ox, oy) 裁切陣列 g 中讀取第 k 位數字。"""
     x0, y0, x1, y1 = slot_box(k)
+    x0 -= ox
+    x1 -= ox
+    y0 -= oy
+    y1 -= oy
     best = (None, -1.0)
     for dx in (-1, 0, 1):
         for dy in (-1, 0, 1):
@@ -55,6 +59,11 @@ def read_digit(g, k):
                 if c > best[1]:
                     best = (d, c)
     return best
+
+
+def read_digit(g, k):
+    """回傳 (數字, 相關係數)。g 為整張 1280x720 灰階陣列。"""
+    return _read_digit_crop(g, k, 0, 0)
 
 
 class ScoreTracker:
@@ -87,10 +96,11 @@ def read_score(img):
     """回傳分數整數；無法辨識則回傳 None。img 為 1280x720 的 PIL 影像。"""
     if not TEMPLATES:
         return None
-    g = _gray(img)
+    bx0, by0, _, _ = BOX
+    g = _gray(img.crop(BOX))
     digits = []
     for k in range(MAX_DIGITS):
-        d, c = read_digit(g, k)
+        d, c = _read_digit_crop(g, k, bx0, by0)
         if c < MIN_CORR:
             break
         digits.append(d)

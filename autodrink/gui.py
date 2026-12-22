@@ -52,9 +52,21 @@ def request_admin(script_path=None, module=None):
 def load_settings():
     try:
         with open(SETTINGS_FILE, encoding="utf-8") as f:
-            return json.load(f)
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+MAX_LOG_LINES = 500
+
+
+def _safe_int(var, default, lo, hi):
+    try:
+        val = int(var.get())
+    except (tk.TclError, ValueError, TypeError):
+        val = default
+    return max(lo, min(hi, val))
 
 
 class App:
@@ -65,17 +77,23 @@ class App:
         root.resizable(True, True)
         root.minsize(220, 90)
         s = load_settings()
-        if s.get("geometry"):
-            root.geometry(s["geometry"])
+        if isinstance(s.get("geometry"), str) and s["geometry"]:
+            try:
+                root.geometry(s["geometry"])
+            except tk.TclError:
+                pass
 
-        self.res = tk.StringVar(value=s.get("resolution", C.DEFAULT_RESOLUTION))
+        saved_res = s.get("resolution", C.DEFAULT_RESOLUTION)
+        if saved_res not in C.RESOLUTIONS:
+            saved_res = C.DEFAULT_RESOLUTION
+        self.res = tk.StringVar(value=saved_res)
         self.retries = tk.IntVar(value=s.get("retries", 0))
         self.score_mode = tk.StringVar(value=SCORE_MODES.get(s.get("score_mode", "target"), "到目標分數停止"))
         self.target = tk.IntVar(value=s.get("target_score", 15000))
         self.reward = tk.StringVar(value=REWARD_MODES.get(s.get("reward_mode", "auto"), "自動領取"))
         self.froth = tk.StringVar(value=FROTH_MODES.get(s.get("froth_mode", "spam"), "連打"))
         self.latency = tk.IntVar(value=s.get("latency_ms", 60))
-        self.debug = tk.BooleanVar(value=s.get("debug", False))
+        self.debug = tk.BooleanVar(value=bool(s.get("debug", False)))
 
         outer = ttk.Frame(root, padding=6)
         outer.grid(row=0, column=0, sticky="nsew")
@@ -135,32 +153,54 @@ class App:
         self.q = queue.Queue()
         self.bot = None
         self.thread = None
-        self.root.after(100, self._drain)
-        self.hotkey = keyboard.GlobalHotKeys({"<f8>": lambda: self.root.after(0, self.toggle)})
-        self.hotkey.start()
+        self._closing = False
+        self._log_dir_ready = False
+        self._drain_job = self.root.after(100, self._drain)
+        self.hotkey = None
+        try:
+            self.hotkey = keyboard.GlobalHotKeys({"<f8>": self._on_hotkey})
+            self.hotkey.start()
+        except Exception as e:
+            self.log(f"全域熱鍵 F8 註冊失敗：{e}")
         root.protocol("WM_DELETE_WINDOW", self.close)
+
+    def _on_hotkey(self):
+        if not self._closing:
+            try:
+                self.root.after(0, self.toggle)
+            except tk.TclError:
+                pass
 
     def log(self, msg):
         line = f"{time.strftime('%H:%M:%S')} {msg}"
         self.q.put(line)
         try:
-            LOGS_DIR.mkdir(parents=True, exist_ok=True)
+            if not self._log_dir_ready:
+                LOGS_DIR.mkdir(parents=True, exist_ok=True)
+                self._log_dir_ready = True
             with open(LOGS_DIR / "run.log", "a", encoding="utf-8") as f:
                 f.write(line + "\n")
         except Exception:
-            pass
+            self._log_dir_ready = False
 
     def _drain(self):
+        if self._closing:
+            return
+        lines = []
         while not self.q.empty():
-            msg = self.q.get()
+            lines.append(self.q.get())
+        if lines:
             self.text.configure(state="normal")
-            self.text.insert("end", msg + "\n")
+            self.text.insert("end", "\n".join(lines) + "\n")
+            extra = int(self.text.index("end-1c").split(".")[0]) - MAX_LOG_LINES
+            if extra > 0:
+                self.text.delete("1.0", f"{extra + 1}.0")
             self.text.see("end")
             self.text.configure(state="disabled")
         if self.thread is not None and not self.thread.is_alive():
             self.thread = None
             self.btn.configure(text="開始 (F8)")
-        self.root.after(100, self._drain)
+        self._drain_job = self.root.after(100, self._drain)
 
     def _apply_fold(self):
         if self.collapsed.get():
@@ -183,43 +223,88 @@ class App:
     def _key(table, label):
         return next((k for k, v in table.items() if v == label), next(iter(table)))
 
-    def save(self):
-        with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump({"resolution": self.res.get(), "retries": self.retries.get(),
-                       "score_mode": self._key(SCORE_MODES, self.score_mode.get()),
-                       "target_score": self.target.get(),
-                       "reward_mode": self._key(REWARD_MODES, self.reward.get()),
-                       "froth_mode": self._key(FROTH_MODES, self.froth.get()),
-                       "latency_ms": self.latency.get(), "debug": self.debug.get(),
-                       "collapsed": self.collapsed.get(), "geometry": self.root.geometry()}, f,
-                      ensure_ascii=False, indent=2)
+    def _collect_settings(self):
+        res = self.res.get()
+        if res not in C.RESOLUTIONS:
+            res = C.DEFAULT_RESOLUTION
+            self.res.set(res)
+        retries = _safe_int(self.retries, 0, 0, 99)
+        target = _safe_int(self.target, 15000, 1000, 100000)
+        latency = _safe_int(self.latency, 60, 0, 300)
+        self.retries.set(retries)
+        self.target.set(target)
+        self.latency.set(latency)
+        return {
+            "resolution": res,
+            "retries": retries,
+            "score_mode": self._key(SCORE_MODES, self.score_mode.get()),
+            "target_score": target,
+            "reward_mode": self._key(REWARD_MODES, self.reward.get()),
+            "froth_mode": self._key(FROTH_MODES, self.froth.get()),
+            "latency_ms": latency,
+            "debug": bool(self.debug.get()),
+            "collapsed": bool(self.collapsed.get()),
+            "geometry": self.root.geometry(),
+        }
+
+    def save(self, data=None):
+        payload = data if data is not None else self._collect_settings()
+        tmp = SETTINGS_FILE.with_suffix(".json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, SETTINGS_FILE)
+
+    def _run_bot(self, bot):
+        try:
+            bot.run()
+        except Exception as e:
+            self.log(f"執行發生錯誤：{e}")
 
     def toggle(self):
+        if self._closing:
+            return
         if self.thread is not None:
             self.bot.stop_event.set()
             self.btn.configure(text="停止中…")
             return
-        self.save()
-        w, h = C.RESOLUTIONS[self.res.get()]
-        cfg = Settings(retries=self.retries.get(),
-                       score_mode=self._key(SCORE_MODES, self.score_mode.get()),
-                       target_score=self.target.get(),
-                       reward_mode=self._key(REWARD_MODES, self.reward.get()),
-                       froth_mode=self._key(FROTH_MODES, self.froth.get()),
-                       latency_ms=self.latency.get(), debug=self.debug.get())
+        data = self._collect_settings()
+        try:
+            self.save(data)
+        except Exception as e:
+            self.log(f"儲存設定失敗：{e}")
+        w, h = C.RESOLUTIONS[data["resolution"]]
+        cfg = Settings(retries=data["retries"],
+                       score_mode=data["score_mode"],
+                       target_score=data["target_score"],
+                       reward_mode=data["reward_mode"],
+                       froth_mode=data["froth_mode"],
+                       latency_ms=data["latency_ms"], debug=data["debug"])
         self.bot = Bot(Screen(w, h), cfg, log=self.log)
-        self.thread = threading.Thread(target=self.bot.run, daemon=True)
+        self.thread = threading.Thread(target=self._run_bot, args=(self.bot,), daemon=True)
         self.thread.start()
         self.btn.configure(text="停止 (F8)")
 
     def close(self):
+        if self._closing:
+            return
+        self._closing = True
         if self.bot:
             self.bot.stop_event.set()
+        if self._drain_job is not None:
+            try:
+                self.root.after_cancel(self._drain_job)
+            except tk.TclError:
+                pass
+            self._drain_job = None
         try:
             self.save()  # 記住視窗大小、位置與收合狀態
         except Exception:
             pass
-        self.hotkey.stop()
+        if self.hotkey is not None:
+            try:
+                self.hotkey.stop()
+            except Exception:
+                pass
         self.root.destroy()
 
 

@@ -43,6 +43,15 @@ class Screen:
             self._mss = mss.mss()
         return self._mss
 
+    def close(self):
+        """釋放 mss 擷取資源。"""
+        if self._mss is not None:
+            try:
+                self._mss.close()
+            except Exception:
+                pass
+            self._mss = None
+
     def _grab(self, box):
         x0, y0, x1, y1 = box
         mon = {

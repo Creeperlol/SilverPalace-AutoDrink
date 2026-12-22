@@ -94,7 +94,8 @@ def find_arrow(a):
 
     var = np.maximum(s2 - (s1 * s1) / (th * tw), 0.0)
     num = np.fft.irfft2(np.fft.rfft2(g, (fh, fw)) * _arrow_fft((fh, fw)), (fh, fw))[:ny, :nx]
-    score = num / (np.sqrt(var) * _ARROW_NORM + 1e-6)
+    denom = np.sqrt(var) * _ARROW_NORM
+    score = np.divide(num, denom, out=np.zeros_like(num), where=var > 1.0)
     iy, ix = np.unravel_index(int(score.argmax()), score.shape)
     return int(iy + y0 + th // 2), float(score[iy, ix])
 

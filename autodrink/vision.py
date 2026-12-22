@@ -12,7 +12,9 @@ INNER = 0.70  # 只取格子中心比例，避開半透明背景
 def _feat(im):
     w, h = im.size
     m = (1 - INNER) / 2
-    im = im.convert("RGB").crop((int(w * m), int(h * m), int(w * (1 - m)), int(h * (1 - m))))
+    if im.mode != "RGB":
+        im = im.convert("RGB")
+    im = im.crop((int(w * m), int(h * m), int(w * (1 - m)), int(h * (1 - m))))
     return np.asarray(im.resize((FEAT, FEAT)), dtype=np.float32)
 
 
@@ -70,7 +72,9 @@ def classify_slot(crop):
 
 
 def _small(im, size):
-    return np.asarray(im.convert("RGB").resize(size), dtype=np.float32)
+    if im.mode != "RGB":
+        im = im.convert("RGB")
+    return np.asarray(im.resize(size), dtype=np.float32)
 
 
 _SCREENS = {
@@ -99,6 +103,8 @@ def detect_screen(img):
 
 
 _BEANS = [(k, t) for k, t in TEMPLATES if k.startswith("bean")]
+_TEMPLATES_ARR = np.stack([t for _, t in TEMPLATES]) if TEMPLATES else np.empty((0, FEAT, FEAT, 3), dtype=np.float32)
+_BEANS_ARR = np.stack([t for _, t in _BEANS]) if _BEANS else np.empty((0, FEAT, FEAT, 3), dtype=np.float32)
 SEARCH_DY = range(-16, 11, 2)   # 訂單卡位置會隨訂單數量上下偏移
 SEARCH_DY_NEXT = range(84, 124, 2)  # 第二張（下一筆）訂單卡
 SEARCH_DX = range(-6, 7, 2)
@@ -108,34 +114,36 @@ BEAN_RELAXED_MAX = 24.0  # 已定位後，咖啡豆格可容許較大差距（�
 BEAN_RELAXED_MARGIN = 3.0
 
 
-def _slot_dist(img, slot, dx, dy, temps):
+def _slot_dist(img, slot, dx, dy, temps_arr):
+    if len(temps_arr) == 0:
+        return 1e9
     r = C.ORDER_SLOT_R
     x, y = C.ORDER_SLOTS_X[slot] + dx, C.ORDER_SLOT_Y + dy
     v = _feat(img.crop((x - r, y - r, x + r, y + r)))
     if v.std() < 18:
         return 1e9
-    return min(float(np.abs(t - v).mean()) for _, t in temps)
+    return float(np.abs(temps_arr - v).mean(axis=(1, 2, 3)).min())
 
 
 def _locate_card(img, dy_range=SEARCH_DY):
     """搜尋訂單卡偏移，回傳 (dx, dy) 或 None。
     以第一格（咖啡豆）或第二格（任一品項）定位，取較吻合者，
     避免單一格被遮擋時整張卡無法辨識。"""
-    best = (1e9, None)
-    for slot, temps in ((0, _BEANS), (1, TEMPLATES)):
+    best = (1e9, None, None, None)
+    for slot, temps_arr in ((0, _BEANS_ARR), (1, _TEMPLATES_ARR)):
         for dy in dy_range:
             for dx in SEARCH_DX:
-                d = _slot_dist(img, slot, dx, dy, temps)
+                d = _slot_dist(img, slot, dx, dy, temps_arr)
                 if d < best[0]:
-                    best = (d, (dx, dy), slot, temps)
+                    best = (d, (dx, dy), slot, temps_arr)
     if best[1] is None or best[0] > MATCH_MAX:
         return None
-    _, (bdx, bdy), slot, temps = best
+    _, (bdx, bdy), slot, temps_arr = best
     for dy in range(bdy - 1, bdy + 2):  # 以 1px 精修
         for dx in range(bdx - 1, bdx + 2):
-            d = _slot_dist(img, slot, dx, dy, temps)
+            d = _slot_dist(img, slot, dx, dy, temps_arr)
             if d < best[0]:
-                best = (d, (dx, dy), slot, temps)
+                best = (d, (dx, dy), slot, temps_arr)
     return best[1]
 
 

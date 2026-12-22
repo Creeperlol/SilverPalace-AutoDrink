@@ -66,9 +66,9 @@ class Bot:
         self.claim_tries = 0
         self.manual_notified = False
         self.streak = (None, 0)
-        self.last_known = time.time()
+        self.last_known = time.monotonic()
         self.last_unknown_snap = 0.0
-        self.last_done = 0.0
+        self.last_done = None
         self.prefetch_fails = 0
         self.score = ScoreTracker()
         self.target_reached = False
@@ -99,26 +99,28 @@ class Bot:
             self._check_target()
 
     def _wait_leave(self, screen_name, timeout):
-        t0 = time.time()
-        while time.time() - t0 < timeout and not self.stop_event.is_set():
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout and not self.stop_event.is_set():
             img = self.scr.frame()
             s = detect_screen(img)
             self._update_score_from_frame(img, s)
             if s != screen_name:
-                return True
+                return s
             self._sleep(0.02)
-        return False
+        return None
 
-    def _wait_for(self, screen_name, timeout):
-        t0 = time.time()
-        while time.time() - t0 < timeout and not self.stop_event.is_set():
+    def _wait_for(self, screen_name, timeout, abort_screens=()):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout and not self.stop_event.is_set():
             img = self.scr.frame()
             s = detect_screen(img)
             self._update_score_from_frame(img, s)
             if s == screen_name:
-                return True
+                return "ok"
+            if s in abort_screens:
+                return "aborted"
             self._sleep(0.02)
-        return False
+        return "timeout"
 
     def _stable_order(self, n=2, gap=0.03, nxt=False):
         last = None
@@ -146,7 +148,7 @@ class Bot:
         # 剛完成一杯時，第一張卡仍在播 Finish_Out 離場動畫（1.58 秒），
         # 下一筆訂單已顯示在第二張卡，可先行讀取以省下等待時間。
         if (order is None and self.cfg.prefetch and self.prefetch_fails < 2
-                and time.time() - self.last_done < 3.0):
+                and self.last_done is not None and time.monotonic() - self.last_done < 3.0):
             order = self._stable_order(nxt=True)
             prefetched = order is not None
         if order is None:
@@ -154,23 +156,31 @@ class Bot:
         self.order = order
         self.step2_sent = 0.0
         self.step2_tries = 0
+        self.expect_gauge_until = 0.0
         self.log(f"訂單：{self._fmt(order)}" + ("（預讀）" if prefetched else ""))
         step1_items = [k for k in order if k in C.STEP1_ITEMS]
         for i, k in enumerate(step1_items):
+            if self.stop_event.is_set():
+                return
             if i > 0:
                 self._sleep(self.cfg.click_delay)
+                if self.stop_event.is_set():
+                    return
             self.scr.click(C.PANEL_STEP1[k])
         if step1_items:
             self._sleep(0.04)
+        if self.stop_event.is_set():
+            return
         self._snap("step1")
         self.scr.space()
         if not prefetched:
             self._wait_leave("step1", 1.5)
             return
-        if self._wait_for("step2", 1.5):
+        res = self._wait_for("step2", 1.5, abort_screens=RESULT_SCREENS)
+        if res == "ok":
             self.prefetch_fails = 0
             return
-        if self.stop_event.is_set():
+        if res == "aborted" or self.stop_event.is_set():
             return
         self.prefetch_fails += 1
         self.order = None
@@ -178,22 +188,28 @@ class Bot:
             self.log("動畫期間點選無效，停用預讀")
         else:
             self.log("預讀送出未進入 Step2，改等第一張訂單")
-            self.last_done = 0.0
+            self.last_done = None
 
     def do_step2(self):
         if self.order is None:
             self.order = self._stable_order()
             if self.order is None:
                 return
-        now = time.time()
+        now = time.monotonic()
         if self.step2_sent == 0.0:
             step2_items = [k for k in self.order if k in C.STEP2_ITEMS]
             for i, k in enumerate(step2_items):
+                if self.stop_event.is_set():
+                    return
                 if i > 0:
                     self._sleep(self.cfg.click_delay)
+                    if self.stop_event.is_set():
+                        return
                 self.scr.click(C.PANEL_STEP2[k])
             if step2_items:
                 self._sleep(0.04)
+            if self.stop_event.is_set():
+                return
             self._snap("step2")
             self.scr.space()
             self.step2_sent, self.step2_tries = now, 1
@@ -201,21 +217,24 @@ class Bot:
             if need_snow:
                 self.expect_gauge_until = now + 6.0
             left = self._wait_leave("step2", 1.5)
-            if left and not need_snow:
+            if left is not None and left not in RESULT_SCREENS and not need_snow:
                 self._done_drink()
         elif now - self.step2_sent > 1.2:
             if self.step2_tries >= 3:  # 空白鍵似乎無效，重新點選
                 self.log("Step2 未送出，重新點選")
                 self.step2_sent = 0.0
                 return
+            if self.stop_event.is_set():
+                return
             self.scr.space()
             self.step2_sent, self.step2_tries = now, self.step2_tries + 1
             need_snow = bool(self.order and "snow" in self.order)
-            if self._wait_leave("step2", 1.5) and not need_snow:
+            left = self._wait_leave("step2", 1.5)
+            if left is not None and left not in RESULT_SCREENS and not need_snow:
                 self._done_drink()
 
     def _done_drink(self):
-        self.last_done = time.time()
+        self.last_done = time.monotonic()
         self.drinks += 1
         self.log(f"完成第 {self.drinks} 杯（分數 {self.score.value}）")
         self.order = None
@@ -243,15 +262,17 @@ class Bot:
         else:
             self._gauge_spam()
         self.expect_gauge_until = 0.0
+        if self.stop_event.is_set():
+            return
         self._done_drink()
 
     def _gauge_spam(self):
         self.log("牛奶打發（連打）")
-        t_start = last_seen = time.time()
+        t_start = last_seen = time.monotonic()
         presses = 0
-        while not self.stop_event.is_set() and time.time() - t_start < 12:
+        while not self.stop_event.is_set() and time.monotonic() - t_start < 12:
             a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
-            t = time.time()
+            t = time.monotonic()
             if G.bar_visible(a) and G.find_zone(a):
                 last_seen = t
                 self.scr.space(hold=GAUGE_HOLD)
@@ -271,12 +292,12 @@ class Bot:
         self.log(f"牛奶打發（{label}）")
         lat = self.cfg.latency_ms / 1000
         pred = G.DampedSinePredictor()
-        last_press = 0.0
-        t_start = last_seen = time.time()
+        last_press = -cd
+        t_start = last_seen = time.monotonic()
         presses = 0
-        while not self.stop_event.is_set() and time.time() - t_start < 12:
+        while not self.stop_event.is_set() and time.monotonic() - t_start < 12:
             a = self.scr.region_array(C.GAUGE_CAPTURE_BOX)
-            t = time.time()
+            t = time.monotonic()
             z = G.find_zone(a) if G.bar_visible(a) else None
             if z is None:
                 if t - last_seen > 0.6:
@@ -301,7 +322,7 @@ class Bot:
                 self._sleep(wait_dt)
                 if self.stop_event.is_set():
                     break
-            t_fire = time.time()
+            t_fire = time.monotonic()
             self.scr.space(hold=GAUGE_HOLD)
             presses += 1
             last_press = t_fire
@@ -348,17 +369,22 @@ class Bot:
         self.target_reached = False
         self.order = None
         self.expect_gauge_until = 0.0
-        self.last_done = 0.0
+        self.last_done = None
         self.claim_tries = 0
         self.manual_notified = False
         self.scr.click(pt)
         self._sleep(2.0)
 
     def do_score(self):
-        self.log(f"營業完成，本場共 {self.drinks} 杯，分數約 {self.score.value}")
+        if self.drinks > 0 or self.score.value > 0:
+            self.log(f"營業完成，本場共 {self.drinks} 杯，分數約 {self.score.value}")
+        else:
+            self.log("結算畫面，繼續")
         self.drinks = 0
         self.score.reset()
         self.target_reached = False
+        self.expect_gauge_until = 0.0
+        self.order = None
         self.scr.click(C.CONTINUE_CLICK)
         self._sleep(1.0)
 
@@ -400,40 +426,45 @@ class Bot:
         )
         self.log(f"開始（{goal_text}，領獎：{REWARD_MODES[self.cfg.reward_mode]}，"
                  f"打發：{FROTH_MODES[self.cfg.froth_mode]}，重新挑戰 {self.cfg.retries} 次）")
-        while not self.stop_event.is_set():
-            img = self.scr.frame()
-            s = detect_screen(img)
-            now = time.time()
-            self.streak = (s, self.streak[1] + 1) if s == self.streak[0] else (s, 1)
-            if s is not None:
-                self.last_known = now
-            if s not in RESULT_SCREENS:
-                self.score.update(read_score(img))
-                self._check_target()
-            if s in ("step1", "step2") and self.target_reached:
-                self._sleep(0.2)  # 已達目標：不再出餐，等計時結束進入結算
-            elif s == "step1":
-                self.do_step1()
-            elif s == "step2":
-                self.do_step2()
-            elif s in RESULT_SCREENS:
-                if self.streak[1] < 3:  # 結算畫面需連續出現才動作，避免過場誤判
-                    self._sleep(0.03)
-                elif s == "score":
-                    self.do_score()
-                elif s == "reward":
-                    self.do_reward()
+        try:
+            while not self.stop_event.is_set():
+                img = self.scr.frame()
+                s = detect_screen(img)
+                now = time.monotonic()
+                self.streak = (s, self.streak[1] + 1) if s == self.streak[0] else (s, 1)
+                if s is not None:
+                    self.last_known = now
+                if s not in RESULT_SCREENS:
+                    self.score.update(read_score(img))
+                    self._check_target()
+                if s in ("step1", "step2") and self.target_reached:
+                    self._sleep(0.2)  # 已達目標：不再出餐，等計時結束進入結算
+                elif s == "step1":
+                    self.do_step1()
+                elif s == "step2":
+                    self.do_step2()
+                elif s in RESULT_SCREENS:
+                    if self.streak[1] < 3:  # 結算畫面需連續出現才動作，避免過場誤判
+                        self._sleep(0.03)
+                    elif s == "score":
+                        self.do_score()
+                    elif s == "reward":
+                        self.do_reward()
+                    else:
+                        self.do_result()
+                elif now < self.expect_gauge_until:
+                    a = np.asarray(img)
+                    if G.bar_visible(a) and G.find_zone(a):
+                        self.do_gauge()
+                    else:
+                        self._sleep(0.01)
                 else:
-                    self.do_result()
-            elif now < self.expect_gauge_until:
-                a = np.asarray(img)
-                if G.bar_visible(a) and G.find_zone(a):
-                    self.do_gauge()
-                else:
-                    self._sleep(0.01)
-            else:
-                if self.cfg.debug and now - self.last_known > 4 and now - self.last_unknown_snap > 10:
-                    self.last_unknown_snap = now
-                    self._snap("unknown")
-                self._sleep(0.02)
+                    if self.cfg.debug and now - self.last_known > 4 and now - self.last_unknown_snap > 10:
+                        self.last_unknown_snap = now
+                        self._snap("unknown")
+                    self._sleep(0.02)
+        finally:
+            close = getattr(self.scr, "close", None)
+            if callable(close):
+                close()
         self.log("已停止")

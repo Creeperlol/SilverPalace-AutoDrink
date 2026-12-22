@@ -44,10 +44,14 @@ def main():
     frames = [(int(f[7:14]) / 1000, np.asarray(Image.open(os.path.join(folder, f)).convert("RGB")))
               for f in files]
     scr = FakeScreen(frames)
-    B.time.time = scr.now  # 以幀時間取代真實時間
-    bot = Bot(scr, Settings(froth_mode=sys.argv[4] if len(sys.argv) > 4 else "spam"), log=print)
-    bot.order = ["snow"]
-    bot.do_gauge()
+    orig_monotonic = B.time.monotonic
+    B.time.monotonic = scr.now  # 以幀時間取代單調時鐘
+    try:
+        bot = Bot(scr, Settings(froth_mode=sys.argv[4] if len(sys.argv) > 4 else "spam"), log=print)
+        bot.order = ["snow"]
+        bot.do_gauge()
+    finally:
+        B.time.monotonic = orig_monotonic
 
 
 if __name__ == "__main__":
